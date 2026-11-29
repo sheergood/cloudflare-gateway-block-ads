@@ -17,7 +17,6 @@ on:
       - 'README.md'
       - 'LICENSE'
       - 'oisd_small_domainswild2.txt'
-      - '.github/workflows/cleanup_hagezi.yml'
 
 permissions:
   contents: write
