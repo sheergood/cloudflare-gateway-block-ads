@@ -2,28 +2,43 @@ name: Block ads update
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    # Off the top of the hour: GitHub drops many ":00" scheduled runs under load
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force a full resync to Cloudflare even if the list has not changed'
+        type: boolean
+        default: false
   push:
     branches:
-      - '**'
+      - main
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+      - 'oisd_small_domainswild2.txt'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: block-ads-update
+  cancel-in-progress: false
 
 jobs:
   block_ads_update:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
-      - name: Install jq, curl and other utilities
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y jq curl coreutils
 
       - name: Run the script
         env:
           API_TOKEN: ${{ secrets.API_TOKEN }}
           ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ inputs.force || 'false' }}
         run: |
           chmod +x block_ads.sh
           ./block_ads.sh
