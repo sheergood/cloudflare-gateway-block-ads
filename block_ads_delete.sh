@@ -1,43 +1,43 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Remove the "Block ads" policy and every "Block ads" list from Cloudflare Gateway.
+# Usage:  API_TOKEN=xxx ACCOUNT_ID=yyy ./block_ads_delete.sh          (dry run)
+#         API_TOKEN=xxx ACCOUNT_ID=yyy ./block_ads_delete.sh --yes    (delete)
+set -euo pipefail
 
-# Replace these variables with your actual Cloudflare API token and account ID
-API_TOKEN="$API_TOKEN"
-ACCOUNT_ID="$ACCOUNT_ID"
 PREFIX="Block ads"
-MAX_RETRIES=10
+MAX_RETRIES=5
+: "${API_TOKEN:?API_TOKEN is not set}"
+: "${ACCOUNT_ID:?ACCOUNT_ID is not set}"
+command -v jq >/dev/null || { echo "jq is required"; exit 1; }
 
-# Define error function
-function error() {
-    echo "Error: $1"
-}
+API="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/gateway"
+cf() { curl -sSfL --retry "$MAX_RETRIES" --retry-all-errors -X "$1" "$API$2" \
+          -H "Authorization: Bearer ${API_TOKEN}" -H "Content-Type: application/json"; }
 
-# Delete files
-echo "Deleting files..."
-rm oisd_small_domainswild2.txt
-rm oisd_small_domainswild2.txt.*
+lists=$(cf GET /lists)
+rules=$(cf GET /rules)
+policy_ids=$(jq -r --arg P "$PREFIX" '.result // [] | .[] | select(.name == $P) | .id' <<<"$rules")
+list_ids=$(jq -r --arg P "$PREFIX" '.result // [] | .[] | select(.name | contains($P)) | .id' <<<"$lists")
 
-# Get current lists from Cloudflare
-current_lists=$(curl -sSfL --retry "$MAX_RETRIES" --retry-all-errors -X GET "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/gateway/lists" \
-    -H "Authorization: Bearer ${API_TOKEN}" \
-    -H "Content-Type: application/json") || error "Failed to get current lists from Cloudflare"
-    
-# Get current policies from Cloudflare
-current_policies=$(curl -sSfL --retry "$MAX_RETRIES" --retry-all-errors -X GET "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/gateway/rules" \
-    -H "Authorization: Bearer ${API_TOKEN}" \
-    -H "Content-Type: application/json") || error "Failed to get current policies from Cloudflare"
+echo "Policies named '$PREFIX': $(grep -c . <<<"$policy_ids" || true)"
+echo "Lists containing '$PREFIX': $(grep -c . <<<"$list_ids" || true)"
 
-# Delete policy with $PREFIX as name
-echo "Deleting policy..."
-policy_id=$(echo "${current_policies}" | jq -r --arg PREFIX "${PREFIX}" '.result | map(select(.name == $PREFIX)) | .[0].id') || error "Failed to get policy ID"
-curl -sSfL --retry "$MAX_RETRIES" --retry-all-errors -X DELETE "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/gateway/rules/${policy_id}" \
-    -H "Authorization: Bearer ${API_TOKEN}" \
-    -H "Content-Type: application/json" > /dev/null || error "Failed to delete policy"
+if [[ "${1:-}" != "--yes" ]]; then
+    echo "Dry run. Re-run with --yes to delete."
+    exit 0
+fi
 
-# Delete all lists with $PREFIX in name
-echo "Deleting lists..."
-for list_id in $(echo "${current_lists}" | jq -r --arg PREFIX "${PREFIX}" '.result | map(select(.name | contains($PREFIX))) | .[].id'); do
-    echo "Deleting list ${list_id}..."
-    curl -sSfL --retry "$MAX_RETRIES" --retry-all-errors -X DELETE "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/gateway/lists/${list_id}" \
-        -H "Authorization: Bearer ${API_TOKEN}" \
-        -H "Content-Type: application/json" > /dev/null || error "Failed to delete list ${list_id}"
+# Policy first: Cloudflare refuses to delete lists a policy still uses
+for id in $policy_ids; do
+    echo "Deleting policy $id"
+    cf DELETE "/rules/$id" >/dev/null
 done
+
+for id in $list_ids; do
+    echo "Deleting list $id"
+    cf DELETE "/lists/$id" >/dev/null
+    sleep 0.2
+done
+
+rm -f oisd_small_domainswild2.txt
+echo "Done."

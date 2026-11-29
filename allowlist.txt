@@ -1,0 +1,4 @@
+# Domains to never block. One per line; subdomains are allowed too.
+# Example: adding "example.com" also unblocks "ads.example.com".
+# Note: you can't unblock a subdomain whose parent is on the blocklist
+# (Gateway blocks subdomains) - the run summary warns about that.

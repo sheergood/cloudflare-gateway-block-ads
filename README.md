@@ -3,7 +3,9 @@ A GitHub Actions script to automatically create and update Cloudflare Zero Trust
 
 The script works by periodically downloading the [OISD](https://oisd.nl/) small blocklist, splitting it into smaller chunks, uploading it to Cloudflare as multiple Domains lists, and then creating a policy that blocks all traffic to the domains in the lists.
 
-It does not use the Cloudflare API unnecessarily as it only updates the Domains lists if the OSID blocklist has changed since the last run.
+It runs every 2 hours and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
+
+Each run writes a summary (domains added/removed, lists patched, free list slots) to its page in the Actions tab.
 
 ## Setup
 
@@ -22,3 +24,21 @@ Next you should make a fork of this project on GitHub. You can do this by clicki
 Next you must input the Cloudflare API token into your GitHub fork as a secret. You can do this by going to the "Settings" tab of your fork, then under the "Secrets and variables" dropdown in the sidebar, click "Actions". Click the "New repository secret" button and add a secret with the name `API_TOKEN` and the value of your Cloudflare API key. Create another secret with the name `ACCOUNT_ID` and the value of your Cloudflare account ID. 
 
 Finally, you should ensure the GitHub actions are enabled for your fork. You can do this by going to the "Settings" tab of your fork, then under the "Actions" dropdown in the sidebar, click "General". Ensure the all actions and reusable workflows are permitted, and that workflow has read and write permissions.
+
+## Usage
+
+### Force a resync
+Actions → **Block ads update** → **Run workflow**, tick **force**.
+
+### Unblock a domain
+Add it to `allowlist.txt` and commit. Its subdomains are unblocked too. The next run (triggered by the push) removes it from Cloudflare. A subdomain can't be unblocked while its parent domain is on the blocklist; the run summary warns when that happens.
+
+### Get alerted if syncing stops (recommended)
+GitHub does not notify you when scheduled runs silently stop. To catch that:
+1. Create a free check at [healthchecks.io](https://healthchecks.io) with period **2 hours** and grace **4 hours**, and add your email or Telegram as an integration.
+2. Add its ping URL as a repository secret named `HC_PING_URL`.
+
+Every successful run pings it, failures ping `/fail`, and if no ping arrives in time you get an alert. If the secret isn't set, the ping is skipped.
+
+### Remove everything
+Run `block_ads_delete.sh` locally with `API_TOKEN` and `ACCOUNT_ID` set: first as a dry run, then with `--yes`.
