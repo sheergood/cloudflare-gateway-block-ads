@@ -73,13 +73,4 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           COMMIT_MSG: ${{ steps.sync.outputs.commit_msg }}
-        run: |
-          git add oisd_small_domainswild2.txt
-          if git diff --cached --quiet; then
-            echo "Domains list unchanged in repo"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "${COMMIT_MSG:-Update domains list}"
-          git push origin HEAD:main
+        run: bash commit_list.sh

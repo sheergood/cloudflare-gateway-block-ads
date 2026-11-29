@@ -48,7 +48,7 @@ def run(name, source, expect_ok=True, **env):
 
 
 def own_lists():
-    return [l for l in L.values() if "Block ads" in l["name"]]
+    return [l for l in L.values() if re.fullmatch(r"Block ads - \d+", l["name"])]
 
 
 def check(expected, label=""):
@@ -79,16 +79,22 @@ def write_file(name, text):
 
 
 # 63,000 synthetic domains; some share parents so allowlist/subdomain rules are exercised
-base = sorted({f"ad{i:05d}.track{i % 400}.example" for i in range(62500)} | {f"track{i}.example" for i in range(400)} | {f"cdn{i}.ads.example" for i in range(100)})
+base = sorted({f"ad{i:05d}.track{i % 400}.example" for i in range(62500)} | {f"track{i}.example" for i in range(400)}
+              | {f"cdn{i}.ads.example" for i in range(100)} | {"ads.google.com", "telemetry.microsoft.com"})  # subdomains of critical domains are fine
 # Other lists in the account: 5 used by a Whitelist policy
 for i in range(5):
     lid = f"00000000-0000-0000-0000-00000000000{i}"
     L[lid] = {"id": lid, "name": f"My list {i}", "type": "DOMAIN", "items": [f"x{i}.com"], "created_at": "2020-01-01"}
+# A user's own list whose name merely contains "Block ads": must never be touched
+L["99999999-0000-0000-0000-000000000000"] = {"id": "99999999-0000-0000-0000-000000000000", "name": "Block ads exceptions",
+                                             "type": "DOMAIN", "items": ["keep-me.example"], "created_at": "2019-01-01"}
 R["wl"] = {"id": "wl", "name": "Whitelist", "action": "allow", "filters": ["dns"],
            "traffic": " or ".join(f"any(dns.domains[*] in ${lid})" for lid in list(L))}
 
 out, w = run("fresh account", base)
 check(base)
+ok(L["99999999-0000-0000-0000-000000000000"]["items"] == ["keep-me.example"], "user's 'Block ads exceptions' list left alone")
+ok(len(own_lists()) == 64, "only 'Block ads - NNN' lists counted as managed")
 ok(STATE["hc"] == ["/start", "/"], "healthcheck pinged start + success")
 
 out, w = run("nothing changed", base)
@@ -98,7 +104,7 @@ ok(not w and "No changes" in out, "no-change run makes no writes")
 src = sorted(set(random.sample(base, len(base) - 40)) | {f"new{i}.ads.example" for i in range(55)})
 out, w = run("OISD update +55 / -40", src)
 check(src)
-ok("commit_msg=Update domains list: +55 / -40 (63,015)" in open(f"{WORK}/output.txt").read(), "commit message has the counts")
+ok(f"commit_msg=Update domains list: +55 / -40 ({len(src):,})" in open(f"{WORK}/output.txt").read(), "commit message has the counts")
 ok("Verified in Cloudflare" in out, "post-sync verification ran")
 
 write_file("allowlist.txt", "# allow\nnew1.ads.example\nhttps://track5.example/path\nsub.track7.example\nnot a domain!!\n")
@@ -145,6 +151,12 @@ ok("repack" in out, "fragmented lists repacked")
 out, w = run("truncated download refused", src4[:500], expect_ok=False)
 check(exp4)
 
+out, w = run("tripwire: source blocks googleapis.com", src4 + ["googleapis.com"], expect_ok=False)
+ok("would block critical domain(s): googleapis.com" in out and not w, "critical domain stops the run before any write")
+out, w = run("tripwire: parent of a critical domain", src4 + ["one.one.one"], expect_ok=False)
+ok("one.one.one" in out and not w, "a parent of a critical domain also trips it")
+check(exp4)
+
 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
 STATE["token_expires"] = soon
 gh_soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=11)).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -161,7 +173,8 @@ for n in range(200):
 others_before = len(L) - len(own_lists())
 out, w = run("account full of unused lists", src4 + ["zz-extra.example"])
 check(sorted(set(exp4) | {"zz-extra.example"}))
-ok(all(f"00000000-0000-0000-0000-00000000000{i}" in L for i in range(5)), "lists used by the Whitelist policy kept")
+ok(all(f"00000000-0000-0000-0000-00000000000{i}" in L for i in range(5)) and "99999999-0000-0000-0000-000000000000" in L,
+   "lists used by the Whitelist policy kept")
 ok(len(L) == 250, f"deleted exactly {others_before - (len(L) - len(own_lists()))} unused lists to fit 250")
 
 # Full of lists that policies use -> trim, stable across runs
@@ -177,5 +190,38 @@ items = sorted(v for l in own_lists() for v in l["items"])
 ok(len(items) == free * 1000, f"uploaded {len(items):,} domains into the {free} free slots")
 out, w = run("trimmed state stays stable", src4)
 ok(not w and sorted(v for l in own_lists() for v in l["items"]) == items, "same domains kept, no writes")
+
+# commit_list.sh: push race with a concurrent push to main
+def git(cwd, *args, check=True):
+    return subprocess.run(["git", "-c", "init.defaultBranch=main", *args], cwd=cwd, capture_output=True, text=True, check=check)
+
+
+def race(conflict):
+    root = tempfile.mkdtemp(prefix="block-ads-git-")
+    git(root, "init", "-q", "--bare", "origin.git")
+    git(root, "clone", "-q", "origin.git", "seed")
+    seed = f"{root}/seed"
+    git(seed, "config", "user.email", "t@t"); git(seed, "config", "user.name", "t")
+    for f, text in (("oisd_small_domainswild2.txt", "a.example\n"), ("allowlist.txt", "# allow\n")):
+        open(f"{seed}/{f}", "w").write(text)
+    git(seed, "add", "-A"); git(seed, "commit", "-q", "-m", "init"); git(seed, "push", "-q", "origin", "HEAD:main")
+    git(root, "clone", "-q", "--depth=1", f"file://{root}/origin.git", "runner")   # like actions/checkout
+    runner = f"{root}/runner"
+    open(f"{runner}/oisd_small_domainswild2.txt", "w").write("a.example\nb.example\n")   # the sync's change
+    other = "oisd_small_domainswild2.txt" if conflict else "allowlist.txt"
+    open(f"{seed}/{other}", "w").write("zzz.example\n")                                   # someone pushes meanwhile
+    git(seed, "commit", "-q", "-am", "concurrent edit"); git(seed, "push", "-q", "origin", "HEAD:main")
+    p = subprocess.run(["bash", os.path.join(HERE, "..", "commit_list.sh")], cwd=runner, capture_output=True, text=True,
+                       env={"PATH": os.environ.get("PATH", ""), "HOME": root, "COMMIT_MSG": "Update domains list: +1 / -0 (2)", "RETRY_DELAY": "0"})
+    log = git(root, "--git-dir=origin.git", "log", "--format=%s", "main").stdout.split("\n")
+    return p, log
+
+
+p, log = race(conflict=False)
+ok(p.returncode == 0 and log[:2] == ["Update domains list: +1 / -0 (2)", "concurrent edit"],
+   "push race: list commit rebased on top of a concurrent push and pushed")
+p, log = race(conflict=True)
+ok(p.returncode == 1 and "Could not rebase" in p.stdout and log[0] == "concurrent edit",
+   "push race with a conflicting list edit fails cleanly without clobbering main")
 
 print(f"\nALL {passed} CHECKS PASSED")

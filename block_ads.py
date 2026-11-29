@@ -12,6 +12,10 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
 - Warns 14 days before the Cloudflare API token or the GitHub token (passed in
   by the Worker as GH_TOKEN_EXPIRES) expires; within 7 days it also fails the
   healthchecks.io check so you get an alert.
+- Safety tripwire: refuses to sync if the download would block a critical
+  domain (google.com, cloudflare.com, github.com, ...): a sign the source is
+  broken or tampered with.
+- Only lists named exactly "Block ads - NNN" are managed; anything else is left alone.
 - Auto-repack when lists get fragmented, capacity warnings, job summary,
   optional healthchecks.io ping (HC_PING_URL).
 - When the account runs out of list slots: first delete DOMAIN lists that no
@@ -45,6 +49,14 @@ VERIFY_DELAY = float(os.environ.get("VERIFY_DELAY", "5"))  # seconds between ver
 SOURCE_URL = os.environ.get("OISD_URL", "https://small.oisd.nl/domainswild2")
 LIST_FILE = "oisd_small_domainswild2.txt"
 ALLOW_FILE = "allowlist.txt"
+# Never-block tripwire. If the source list contains one of these, or a parent of
+# one (Gateway blocks subdomains), the run stops instead of breaking every device.
+CRITICAL_DOMAINS = {
+    "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com", "android.com",
+    "cloudflare.com", "cloudflare-dns.com", "one.one.one.one", "github.com", "githubusercontent.com",
+    "microsoft.com", "windowsupdate.com", "live.com", "apple.com", "icloud.com", "amazon.com",
+    "whatsapp.com", "whatsapp.net", "wikipedia.org", "healthchecks.io", "hc-ping.com",
+}
 DENY_FILE = "denylist.txt"
 
 API_TOKEN = os.environ.get("API_TOKEN", "")
@@ -57,6 +69,7 @@ API_BASE = os.environ.get("CF_API_BASE", "https://api.cloudflare.com/client/v4")
 SUMMARY_FILE = os.environ.get("GITHUB_STEP_SUMMARY")
 OUTPUT_FILE = os.environ.get("GITHUB_OUTPUT")
 LIST_REF = re.compile(r"\$([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+MANAGED_RE = re.compile(rf"^{re.escape(PREFIX)} - \d+$")
 DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{2,63}$")
 
 summary = []
@@ -240,6 +253,10 @@ def read_user_file(path):
     return good
 
 
+def is_managed(lst):
+    return bool(MANAGED_RE.match((lst.get("name") or "").strip()))
+
+
 def suffixes(domain, include_self=True):
     p = domain.split(".")
     start = 0 if include_self else 1
@@ -252,6 +269,11 @@ def build_desired():
               if l.strip() and not l.lstrip().startswith(("#", "!"))}
     if len(source) < MIN_DOMAINS:
         raise RuntimeError(f"Download looks broken: only {len(source)} domains (< {MIN_DOMAINS})")
+    tripped = sorted({s for c in CRITICAL_DOMAINS for s in suffixes(c) if s in source})
+    if tripped:
+        raise RuntimeError(f"Source list would block critical domain(s): {', '.join(tripped)}. "
+                           "It looks broken or tampered with, so nothing was synced. Check the source; "
+                           "if this is intended, remove the domain from CRITICAL_DOMAINS in block_ads.py.")
 
     allow = set(read_user_file(ALLOW_FILE))
     deny = set(read_user_file(DENY_FILE))
@@ -345,7 +367,7 @@ def verify(final_ids, expected_count):
     problems = []
     for attempt in range(4):
         lists = cf_get_all("/lists")
-        managed = [l for l in lists if PREFIX in (l.get("name") or "")]
+        managed = [l for l in lists if is_managed(l)]
         ids = {l["id"] for l in managed}
         count = sum(int(l.get("count") or 0) for l in managed)
         policy = next((r for r in cf_get_all("/rules") if r.get("name") == PREFIX), None)
@@ -389,8 +411,8 @@ def main():
     set_output("commit_msg", f"Update domains list: +{added_vs_repo} / -{removed_vs_repo} ({len(desired):,})")
 
     lists = cf_get_all("/lists")
-    managed = sorted((l for l in lists if PREFIX in (l.get("name") or "")), key=lambda l: l.get("name") or "")
-    others = [l for l in lists if PREFIX not in (l.get("name") or "")]
+    managed = sorted((l for l in lists if is_managed(l)), key=lambda l: l.get("name") or "")
+    others = [l for l in lists if not is_managed(l)]
     rules = cf_get_all("/rules")
     policy = next((r for r in rules if r.get("name") == PREFIX), None)
 
