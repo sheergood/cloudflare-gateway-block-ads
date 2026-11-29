@@ -40,5 +40,10 @@ GitHub does not notify you when scheduled runs silently stop. To catch that:
 
 Every successful run pings it, failures ping `/fail`, and if no ping arrives in time you get an alert. If the secret isn't set, the ping is skipped.
 
+### When the account runs out of list slots
+The script allows up to 250 Gateway lists (`MAX_LISTS` in `block_ads.py`) and warns at 225. If the blocklist needs more slots than are free, it:
+1. Deletes **DOMAIN lists that no Gateway policy uses** (for example leftovers from other tools), oldest first, and only as many as it needs. Lists that any policy uses are never touched.
+2. If it still doesn't fit, it uploads as many domains as fit. The same subset is kept on every run, and the run summary shows a warning.
+
 ### Remove everything
 Run `block_ads_delete.sh` locally with `API_TOKEN` and `ACCOUNT_ID` set: first as a dry run, then with `--yes`.

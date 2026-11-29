@@ -8,10 +8,14 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
 - allowlist.txt: domains listed there (and their subdomains) are never uploaded.
 - Auto-repack when lists get fragmented, capacity warnings, job summary,
   optional healthchecks.io ping (HC_PING_URL).
+- When the account runs out of list slots: first delete DOMAIN lists that no
+  Gateway policy uses (oldest first, only as many as needed); if it still
+  doesn't fit, upload as many domains as fit (stable selection) and warn.
 
 Env: API_TOKEN, ACCOUNT_ID (required); FORCE, HC_PING_URL, GITHUB_STEP_SUMMARY (optional).
 Standard library only.
 """
+import hashlib
 import json
 import os
 import re
@@ -23,8 +27,8 @@ from collections import defaultdict
 
 PREFIX = "Block ads"            # lists named "Block ads - NNN", policy named exactly "Block ads"
 MAX_LIST_SIZE = 1000            # entries per list (Standard plan)
-MAX_LISTS = 100                 # Gateway lists per account
-WARN_LISTS = 90                 # warn when total lists in account reach this
+MAX_LISTS = 250                 # Gateway lists per account (account held 147 at once, so >100 works)
+WARN_LISTS = 225                # warn at 90% of MAX_LISTS
 REPACK_SLACK = 1                # repack when we use more than (needed + slack) lists
 MIN_DOMAINS = 10000             # refuse to sync a suspiciously small download
 SOURCE_URL = os.environ.get("OISD_URL", "https://small.oisd.nl/domainswild2")
@@ -190,6 +194,37 @@ def upsert_policy(policy, list_ids):
         cf("PUT", f"/rules/{policy['id']}", {**body, "rule_settings": {"block_page_enabled": False}})
 
 
+# --------------------------------------------------------------- capacity ---
+def name_pattern(name):
+    return re.sub(r"\d+", "N", name or "?")
+
+
+def free_unused_lists(others, rules, want):
+    """Delete up to `want` DOMAIN lists that no Gateway policy references. Returns deleted ids."""
+    referenced = policy_list_ids({"rules": rules})
+    unused = sorted((l for l in others if l["id"] not in referenced and l.get("type") == "DOMAIN"),
+                    key=lambda l: l.get("created_at") or "")
+    deleted, pats = [], defaultdict(int)
+    for l in unused[:want]:
+        try:
+            cf("DELETE", f"/lists/{l['id']}")
+        except RuntimeError as e:
+            log(f"Could not delete unused list {l['id']}: {e}")
+            continue
+        deleted.append(l["id"])
+        pats[name_pattern(l.get("name"))] += 1
+    if deleted:
+        warn(f"Account was full: deleted {len(deleted)} unused lists (" +
+             ", ".join(f"{n}× {p}" for p, n in sorted(pats.items(), key=lambda x: -x[1])) + ")")
+    return set(deleted)
+
+
+def trim_to_fit(domains, max_domains):
+    """Keep a stable, evenly spread subset so the same domains are kept run to run."""
+    keep = set(sorted(domains, key=lambda d: hashlib.sha1(d.encode()).hexdigest())[:max_domains])
+    return [d for d in domains if d in keep]
+
+
 # ------------------------------------------------------------------- main ---
 def list_number(name):
     m = re.search(r"(\d+)\s*$", name or "")
@@ -220,18 +255,25 @@ def main():
     needed = -(-len(desired) // MAX_LIST_SIZE)
     capacity = MAX_LISTS - len(others)
     if needed > capacity:
-        pats = defaultdict(int)
-        for l in others:
-            pats[re.sub(r"\d+", "N", l.get("name") or "?")] += 1
-        detail = ", ".join(f"{n}× {p}" for p, n in sorted(pats.items(), key=lambda x: -x[1]))
-        raise RuntimeError(f"Need {needed} lists but only {capacity} free ({len(others)} other lists: {detail})")
+        gone = free_unused_lists(others, rules, needed - capacity)
+        others = [l for l in others if l["id"] not in gone]
+        capacity = MAX_LISTS - len(others)
+    target = desired
+    if needed > capacity:
+        if capacity < 1:
+            raise RuntimeError(f"No list slots left for Block ads ({len(others)} other lists are in use by policies)")
+        target = trim_to_fit(desired, capacity * MAX_LIST_SIZE)
+        warn(f"Not enough list slots: uploading {len(target):,} of {len(desired):,} domains "
+             f"({len(desired) - len(target):,} skipped). Raise MAX_LISTS or free lists used by other policies.")
+        needed = capacity
+    tset = set(target)
 
     managed_ids = {l["id"] for l in managed}
     managed_count = sum(int(l.get("count") or 0) for l in managed)
-    in_sync = (policy is not None and managed_count == len(desired)
+    in_sync = (policy is not None and managed_count == len(target)
                and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK)
     if not file_changed and not FORCE and in_sync:
-        note(f"No changes: {len(desired):,} domains in {len(managed)} lists, Cloudflare in sync")
+        note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync")
         return finish(len(managed), len(others), needed, "no changes")
 
     if not file_changed and not in_sync:
@@ -252,11 +294,11 @@ def main():
     seen = set()
     for lid in order:
         for v in sorted(current[lid]):
-            if v not in dset or v in seen:
+            if v not in tset or v in seen:
                 remove[lid].append(v)
             else:
                 seen.add(v)
-    to_add = [d for d in desired if d not in seen]
+    to_add = [d for d in target if d not in seen]
     size = {lid: len(current[lid]) - len(remove[lid]) for lid in order}
 
     # Fill free space: lists already being patched first, then the rest
@@ -271,16 +313,16 @@ def main():
     mode = "incremental"
 
     used = sum(1 for lid in order if size[lid] > 0) + len(new_chunks)
-    if used > needed + REPACK_SLACK:
+    if used > needed + REPACK_SLACK or used > capacity:
         mode = "repack"
         log(f"Lists fragmented ({used} used, {needed} needed): repacking")
-        chunks = [desired[j:j + MAX_LIST_SIZE] for j in range(0, len(desired), MAX_LIST_SIZE)]
+        chunks = [target[j:j + MAX_LIST_SIZE] for j in range(0, len(target), MAX_LIST_SIZE)]
         append, remove = defaultdict(list), defaultdict(list)
         for idx, lid in enumerate(order):
-            target = set(chunks[idx]) if idx < len(chunks) else set()
-            append[lid] = sorted(target - current[lid])
-            remove[lid] = sorted(current[lid] - target)
-            size[lid] = len(target)
+            want = set(chunks[idx]) if idx < len(chunks) else set()
+            append[lid] = sorted(want - current[lid])
+            remove[lid] = sorted(current[lid] - want)
+            size[lid] = len(want)
         new_chunks = chunks[len(order):]
 
     keep = [lid for lid in order if size[lid] > 0]
@@ -319,7 +361,7 @@ def main():
 
     total_add = sum(len(v) for v in append.values()) + sum(len(c) for c in new_chunks)
     total_rm = sum(len(v) for v in remove.values())
-    note(f"Domains: {len(desired):,} (+{added_vs_repo} / −{removed_vs_repo} vs last sync)")
+    note(f"Domains: {len(target):,} uploaded of {len(desired):,} (+{added_vs_repo} / −{removed_vs_repo} vs last sync)")
     note(f"Cloudflare ({mode}): {patched} lists patched, {len(new_ids)} created, {len(drop)} deleted, "
          f"{total_add} entries added, {total_rm} removed, {policy_note}")
     return finish(len(final_ids), len(others), needed, "synced")
