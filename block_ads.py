@@ -5,16 +5,24 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
 - Diff-based: only lists whose contents change are patched (usually 1-5 API calls).
 - Self-healing: if Cloudflare drifts from the repo (lists deleted/edited in the
   dashboard), the next run detects it and repairs it.
-- allowlist.txt: domains listed there (and their subdomains) are never uploaded.
+- Verifies Cloudflare after every sync (list ids, item count, policy references).
+- allowlist.txt: domains (and their subdomains) never uploaded. Wins over everything.
+- denylist.txt: your own domains, blocked on top of OISD.
+- DRY_RUN=true: plan and report every change, write nothing.
+- Warns 14 days before the Cloudflare API token or the GitHub token (passed in
+  by the Worker as GH_TOKEN_EXPIRES) expires; within 7 days it also fails the
+  healthchecks.io check so you get an alert.
 - Auto-repack when lists get fragmented, capacity warnings, job summary,
   optional healthchecks.io ping (HC_PING_URL).
 - When the account runs out of list slots: first delete DOMAIN lists that no
   Gateway policy uses (oldest first, only as many as needed); if it still
   doesn't fit, upload as many domains as fit (stable selection) and warn.
 
-Env: API_TOKEN, ACCOUNT_ID (required); FORCE, HC_PING_URL, GITHUB_STEP_SUMMARY (optional).
+Env: API_TOKEN, ACCOUNT_ID (required); FORCE, DRY_RUN, HC_PING_URL,
+GH_TOKEN_EXPIRES, GITHUB_STEP_SUMMARY, GITHUB_OUTPUT (optional).
 Standard library only.
 """
+import datetime
 import hashlib
 import json
 import os
@@ -31,19 +39,28 @@ MAX_LISTS = 250                 # Gateway lists per account (account held 147 at
 WARN_LISTS = 225                # warn at 90% of MAX_LISTS
 REPACK_SLACK = 1                # repack when we use more than (needed + slack) lists
 MIN_DOMAINS = 10000             # refuse to sync a suspiciously small download
+TOKEN_WARN_DAYS = 14            # warn this many days before a token expires
+TOKEN_ALERT_DAYS = 7            # ...and fail the healthcheck from here on
+VERIFY_DELAY = float(os.environ.get("VERIFY_DELAY", "5"))  # seconds between verification retries
 SOURCE_URL = os.environ.get("OISD_URL", "https://small.oisd.nl/domainswild2")
 LIST_FILE = "oisd_small_domainswild2.txt"
 ALLOW_FILE = "allowlist.txt"
+DENY_FILE = "denylist.txt"
 
 API_TOKEN = os.environ.get("API_TOKEN", "")
 ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "")
 FORCE = os.environ.get("FORCE", "false").lower() == "true"
+DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
+GH_TOKEN_EXPIRES = os.environ.get("GH_TOKEN_EXPIRES", "").strip()
 HC_URL = os.environ.get("HC_PING_URL", "").strip().rstrip("/")
 API_BASE = os.environ.get("CF_API_BASE", "https://api.cloudflare.com/client/v4")
 SUMMARY_FILE = os.environ.get("GITHUB_STEP_SUMMARY")
+OUTPUT_FILE = os.environ.get("GITHUB_OUTPUT")
 LIST_REF = re.compile(r"\$([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{2,63}$")
 
 summary = []
+alerts = []                     # reasons to fail the healthcheck even though the sync worked
 
 
 # ----------------------------------------------------------------- output ---
@@ -66,11 +83,19 @@ def write_summary(status):
         return
     with open(SUMMARY_FILE, "a") as f:
         f.write(f"## Block ads sync: {status}\n\n")
+        if DRY_RUN:
+            f.write("**Dry run: nothing in Cloudflare was changed.**\n\n")
         f.writelines(f"- {line}\n" for line in summary)
 
 
+def set_output(key, value):
+    if OUTPUT_FILE:
+        with open(OUTPUT_FILE, "a") as f:
+            f.write(f"{key}={value}\n")
+
+
 def healthcheck(suffix="", body=""):
-    if not HC_URL:
+    if not HC_URL or DRY_RUN:
         return
     try:
         data = body.encode()[:10000] if body else None
@@ -82,6 +107,7 @@ def healthcheck(suffix="", body=""):
 # ------------------------------------------------------------------- http ---
 def http(method, url, payload=None, headers=None, retries=6):
     data = json.dumps(payload).encode() if payload is not None else None
+    short = url.replace(API_BASE, "").replace(f"/accounts/{ACCOUNT_ID}", "") if ACCOUNT_ID else url
     last = None
     for attempt in range(retries):
         req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
@@ -91,23 +117,42 @@ def http(method, url, payload=None, headers=None, retries=6):
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="replace")[:800]
             if e.code != 429 and e.code < 500:
-                raise RuntimeError(f"{method} {url.split('/gateway')[-1]} -> HTTP {e.code}: {body}")
+                raise RuntimeError(f"{method} {short} -> HTTP {e.code}: {body}")
             last = f"HTTP {e.code}"
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             last = str(e)
         wait = min(2 ** attempt * 2, 60)
-        log(f"{method} {url.split('/gateway')[-1]} -> {last}, retry in {wait}s")
+        log(f"{method} {short} -> {last}, retry in {wait}s")
         time.sleep(wait)
-    raise RuntimeError(f"{method} {url.split('/gateway')[-1]} failed after {retries} attempts ({last})")
+    raise RuntimeError(f"{method} {short} failed after {retries} attempts ({last})")
 
 
-def cf(method, path, payload=None):
-    raw = http(method, f"{API_BASE}/accounts/{ACCOUNT_ID}/gateway{path}", payload,
+def cf_root(method, path, payload=None):
+    raw = http(method, f"{API_BASE}{path}", payload,
                {"Authorization": f"Bearer {API_TOKEN}", "Content-Type": "application/json"})
     resp = json.loads(raw or b"{}")
     if resp.get("success") is False:
         raise RuntimeError(f"{method} {path}: {resp.get('errors')}")
     return resp
+
+
+def cf(method, path, payload=None):
+    return cf_root(method, f"/accounts/{ACCOUNT_ID}/gateway{path}", payload)
+
+
+dry_ids = 0
+
+
+def write(method, path, payload=None):
+    """Every change to Cloudflare goes through here, so DRY_RUN can't miss one."""
+    global dry_ids
+    if DRY_RUN:
+        log(f"[dry run] would {method} {path}")
+        if method == "POST" and path == "/lists":
+            dry_ids += 1
+            return {"result": {"id": f"dry-run-{dry_ids}"}}
+        return {"result": {}}
+    return cf(method, path, payload)
 
 
 def flatten(x):
@@ -126,13 +171,73 @@ def cf_get_all(path):
     return list(flatten(resp.get("result")))
 
 
+# ----------------------------------------------------------------- tokens ---
+def days_until(text):
+    m = re.search(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})", text or "")
+    if not m:
+        return None, None
+    when = datetime.datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    days = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400
+    return int(days), m.group(1)
+
+
+def check_expiry(name, text, how):
+    days, date = days_until(text)
+    if days is None:
+        return
+    if days < 0:
+        warn(f"{name} expired on {date}. {how}")
+        alerts.append(f"{name} expired")
+    elif days < TOKEN_WARN_DAYS:
+        warn(f"{name} expires in {days} days ({date}). {how}")
+        if days <= TOKEN_ALERT_DAYS:
+            alerts.append(f"{name} expires in {days} days")
+    else:
+        log(f"{name} valid until {date} ({days} days)")
+
+
+def check_tokens():
+    cf_how = "Renew it at dash.cloudflare.com/profile/api-tokens and update the API_TOKEN repo secret."
+    for path in (f"/accounts/{ACCOUNT_ID}/tokens/verify", "/user/tokens/verify"):
+        try:
+            result = cf_root("GET", path).get("result") or {}
+        except RuntimeError:
+            continue
+        if result.get("expires_on"):
+            check_expiry("Cloudflare API token", result["expires_on"], cf_how)
+        else:
+            log("Cloudflare API token has no expiry date")
+        break
+    else:
+        log("Could not read the Cloudflare API token's expiry (not fatal)")
+    if GH_TOKEN_EXPIRES:
+        check_expiry("GitHub token in the block-ads-cron Worker", GH_TOKEN_EXPIRES,
+                     "Create a new fine-grained token and update the Worker's GH_TOKEN secret.")
+
+
 # ---------------------------------------------------------------- domains ---
-def read_domains(path):
+def read_lines(path):
     try:
         with open(path) as f:
             return [l.strip().lower() for l in f if l.strip() and not l.lstrip().startswith("#")]
     except FileNotFoundError:
         return []
+
+
+def read_user_file(path):
+    """allowlist/denylist: tolerate URLs, '*.' and trailing dots; skip anything that isn't a domain."""
+    good, bad = [], []
+    for raw in read_lines(path):
+        d = raw.split()[0]
+        d = re.sub(r"^[a-z]+://", "", d).split("/")[0].split(":")[0]
+        d = d.removeprefix("*.").removeprefix(".").rstrip(".")
+        if DOMAIN_RE.match(d):
+            good.append(d)
+        else:
+            bad.append(raw)
+    if bad:
+        warn(f"{path}: skipped {len(bad)} invalid line(s): {', '.join(bad[:5])}")
+    return good
 
 
 def suffixes(domain, include_self=True):
@@ -143,16 +248,25 @@ def suffixes(domain, include_self=True):
 
 def build_desired():
     raw = http("GET", SOURCE_URL).decode(errors="replace")
-    source = sorted({l.strip().lower() for l in raw.splitlines()
-                     if l.strip() and not l.lstrip().startswith(("#", "!"))})
+    source = {l.strip().lower() for l in raw.splitlines()
+              if l.strip() and not l.lstrip().startswith(("#", "!"))}
     if len(source) < MIN_DOMAINS:
         raise RuntimeError(f"Download looks broken: only {len(source)} domains (< {MIN_DOMAINS})")
 
-    allow = set(read_domains(ALLOW_FILE))
-    desired = [d for d in source if not any(s in allow for s in suffixes(d))]
-    dropped = len(source) - len(desired)
+    allow = set(read_user_file(ALLOW_FILE))
+    deny = set(read_user_file(DENY_FILE))
+    is_allowed = lambda d: any(s in allow for s in suffixes(d))
+    merged = source | deny
+    desired = sorted(d for d in merged if not is_allowed(d))
+
+    if deny:
+        new = len(deny - source)
+        overridden = sorted(d for d in deny if is_allowed(d))
+        note(f"Denylist: {len(deny)} entries, {new} not already in OISD")
+        if overridden:
+            warn(f"{len(overridden)} denylist entries are also allowlisted, so they stay allowed: {', '.join(overridden[:5])}")
     if allow:
-        note(f"Allowlist: {len(allow)} entries removed {dropped} domains from the blocklist")
+        note(f"Allowlist: {len(allow)} entries removed {len(merged) - len(desired)} domains from the blocklist")
         dset = set(desired)
         for a in sorted(allow):
             parent = next((s for s in suffixes(a, include_self=False) if s in dset), None)
@@ -171,7 +285,7 @@ def upsert_policy(policy, list_ids):
     traffic = " or ".join(f"any(dns.domains[*] in ${lid})" for lid in list_ids)
     if policy is None:
         log("Creating policy...")
-        cf("POST", "/rules", {
+        write("POST", "/rules", {
             "name": PREFIX, "description": "Managed by GitHub Actions (cloudflare-gateway-block-ads)",
             "action": "block", "enabled": True, "filters": ["dns"], "traffic": traffic,
             "rule_settings": {"block_page_enabled": False},
@@ -186,12 +300,12 @@ def upsert_policy(policy, list_ids):
         if policy.get(keep) not in (None, "", {}):
             body[keep] = policy[keep]
     try:  # keep any settings changed in the dashboard (block page etc.)
-        cf("PUT", f"/rules/{policy['id']}", {**body, "rule_settings": policy.get("rule_settings") or {}})
+        write("PUT", f"/rules/{policy['id']}", {**body, "rule_settings": policy.get("rule_settings") or {}})
     except RuntimeError as e:
         if "HTTP 400" not in str(e):
             raise
         log(f"PUT with existing rule_settings rejected, retrying with defaults: {e}")
-        cf("PUT", f"/rules/{policy['id']}", {**body, "rule_settings": {"block_page_enabled": False}})
+        write("PUT", f"/rules/{policy['id']}", {**body, "rule_settings": {"block_page_enabled": False}})
 
 
 # --------------------------------------------------------------- capacity ---
@@ -207,14 +321,15 @@ def free_unused_lists(others, rules, want):
     deleted, pats = [], defaultdict(int)
     for l in unused[:want]:
         try:
-            cf("DELETE", f"/lists/{l['id']}")
+            write("DELETE", f"/lists/{l['id']}")
         except RuntimeError as e:
             log(f"Could not delete unused list {l['id']}: {e}")
             continue
         deleted.append(l["id"])
         pats[name_pattern(l.get("name"))] += 1
     if deleted:
-        warn(f"Account was full: deleted {len(deleted)} unused lists (" +
+        verb = "would delete" if DRY_RUN else "deleted"
+        warn(f"Account was full: {verb} {len(deleted)} unused lists (" +
              ", ".join(f"{n}× {p}" for p, n in sorted(pats.items(), key=lambda x: -x[1])) + ")")
     return set(deleted)
 
@@ -223,6 +338,31 @@ def trim_to_fit(domains, max_domains):
     """Keep a stable, evenly spread subset so the same domains are kept run to run."""
     keep = set(sorted(domains, key=lambda d: hashlib.sha1(d.encode()).hexdigest())[:max_domains])
     return [d for d in domains if d in keep]
+
+
+# ----------------------------------------------------------------- verify ---
+def verify(final_ids, expected_count):
+    problems = []
+    for attempt in range(4):
+        lists = cf_get_all("/lists")
+        managed = [l for l in lists if PREFIX in (l.get("name") or "")]
+        ids = {l["id"] for l in managed}
+        count = sum(int(l.get("count") or 0) for l in managed)
+        policy = next((r for r in cf_get_all("/rules") if r.get("name") == PREFIX), None)
+        problems = []
+        if ids != set(final_ids):
+            problems.append(f"expected {len(final_ids)} lists, found {len(ids)}")
+        if count != expected_count:
+            problems.append(f"expected {expected_count:,} domains, found {count:,}")
+        if policy is None:
+            problems.append("policy missing")
+        elif policy_list_ids(policy) != set(final_ids):
+            problems.append("policy does not reference exactly the synced lists")
+        if not problems:
+            note(f"Verified in Cloudflare: {count:,} domains in {len(ids)} lists, policy references all of them")
+            return
+        time.sleep(VERIFY_DELAY * (attempt + 1))
+    raise RuntimeError("Verification after sync failed: " + "; ".join(problems) + ". The next run will repair it.")
 
 
 # ------------------------------------------------------------------- main ---
@@ -235,8 +375,9 @@ def main():
     if not API_TOKEN or not ACCOUNT_ID:
         raise RuntimeError("API_TOKEN or ACCOUNT_ID secret is not set")
     healthcheck("/start")
+    check_tokens()
 
-    old = read_domains(LIST_FILE)
+    old = read_lines(LIST_FILE)
     desired = build_desired()
     dset = set(desired)
     if old and not FORCE and len(desired) < 0.5 * len(old):
@@ -245,6 +386,7 @@ def main():
     with open(LIST_FILE, "w") as f:
         f.write("\n".join(desired) + "\n")
     added_vs_repo, removed_vs_repo = len(dset - set(old)), len(set(old) - dset)
+    set_output("commit_msg", f"Update domains list: +{added_vs_repo} / -{removed_vs_repo} ({len(desired):,})")
 
     lists = cf_get_all("/lists")
     managed = sorted((l for l in lists if PREFIX in (l.get("name") or "")), key=lambda l: l.get("name") or "")
@@ -274,7 +416,7 @@ def main():
                and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK)
     if not file_changed and not FORCE and in_sync:
         note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync")
-        return finish(len(managed), len(others), needed, "no changes")
+        return finish(len(managed), len(others), "no changes")
 
     if not file_changed and not in_sync:
         note("Cloudflare drifted from the repo list, repairing")
@@ -334,7 +476,7 @@ def main():
     for lid in keep:
         if append[lid] or remove[lid]:
             log(f"Patching {names[lid]}: +{len(append[lid])} -{len(remove[lid])}")
-            cf("PATCH", f"/lists/{lid}", {"append": [{"value": v} for v in append[lid]], "remove": remove[lid]})
+            write("PATCH", f"/lists/{lid}", {"append": [{"value": v} for v in append[lid]], "remove": remove[lid]})
             patched += 1
 
     new_ids = []
@@ -343,7 +485,7 @@ def main():
         next_no += 1
         name = f"{PREFIX} - {next_no:03d}"
         log(f"Creating {name} ({len(chunk)} domains)")
-        r = cf("POST", "/lists", {"name": name, "type": "DOMAIN", "items": [{"value": v} for v in chunk]})
+        r = write("POST", "/lists", {"name": name, "type": "DOMAIN", "items": [{"value": v} for v in chunk]})
         new_ids.append(r["result"]["id"])
 
     final_ids = keep + new_ids
@@ -351,31 +493,37 @@ def main():
         raise RuntimeError("No lists to reference in the policy")
     if policy is None or policy_list_ids(policy) != set(final_ids) or FORCE:
         upsert_policy(policy, final_ids)
-        policy_note = "policy updated" if policy else "policy created"
+        policy_note = ("policy would be " if DRY_RUN else "policy ") + ("created" if policy is None else "updated")
     else:
         policy_note = "policy unchanged"
 
     for lid in drop:
         log(f"Deleting empty list {names[lid]}")
-        cf("DELETE", f"/lists/{lid}")
+        write("DELETE", f"/lists/{lid}")
 
     total_add = sum(len(v) for v in append.values()) + sum(len(c) for c in new_chunks)
     total_rm = sum(len(v) for v in remove.values())
+    would = "would be " if DRY_RUN else ""
     note(f"Domains: {len(target):,} uploaded of {len(desired):,} (+{added_vs_repo} / −{removed_vs_repo} vs last sync)")
-    note(f"Cloudflare ({mode}): {patched} lists patched, {len(new_ids)} created, {len(drop)} deleted, "
-         f"{total_add} entries added, {total_rm} removed, {policy_note}")
-    return finish(len(final_ids), len(others), needed, "synced")
+    note(f"Cloudflare ({mode}): {patched} lists {would}patched, {len(new_ids)} {would}created, {len(drop)} {would}deleted, "
+         f"{total_add} entries {would}added, {total_rm} {would}removed, {policy_note}")
+    if not DRY_RUN:
+        verify(final_ids, len(target))
+    return finish(len(final_ids), len(others), "dry run" if DRY_RUN else "synced")
 
 
-def finish(own, others, needed, status):
+def finish(own, others, status):
     total = own + others
     free_slots = MAX_LISTS - total
     note(f"Lists: {own} Block ads + {others} other = {total}/{MAX_LISTS} "
          f"({free_slots} free ≈ {free_slots * MAX_LIST_SIZE:,} more domains)")
     if total >= WARN_LISTS:
         warn(f"Using {total} of {MAX_LISTS} Gateway lists, close to the limit")
-    write_summary(f"✅ {status}")
-    healthcheck("", "\n".join(summary))
+    write_summary(("🧪 " if DRY_RUN else "✅ ") + status)
+    if alerts:
+        healthcheck("/fail", "Sync OK but needs attention: " + "; ".join(alerts) + "\n\n" + "\n".join(summary))
+    else:
+        healthcheck("", "\n".join(summary))
 
 
 if __name__ == "__main__":

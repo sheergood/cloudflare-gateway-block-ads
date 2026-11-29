@@ -1,0 +1,181 @@
+"""End-to-end tests for block_ads.py against the mock Cloudflare API.
+
+Run: python3 -I tests/test_sync.py   (no network, no secrets, ~1-2 min)
+"""
+import datetime
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "..", "block_ads.py")
+sys.path.insert(0, HERE)
+import mock_cf  # noqa: E402
+from mock_cf import STATE  # noqa: E402
+
+PORT = mock_cf.start()
+WORK = tempfile.mkdtemp(prefix="block-ads-test-")
+BASE_ENV = {
+    "PATH": os.environ.get("PATH", ""), "API_TOKEN": "t", "ACCOUNT_ID": "acct",
+    "CF_API_BASE": f"http://127.0.0.1:{PORT}/client/v4", "OISD_URL": f"http://127.0.0.1:{PORT}/source",
+    "HC_PING_URL": f"http://127.0.0.1:{PORT}/hc", "VERIFY_DELAY": "0",
+    "GITHUB_STEP_SUMMARY": f"{WORK}/summary.md", "GITHUB_OUTPUT": f"{WORK}/output.txt",
+}
+L, R = STATE["lists"], STATE["rules"]
+random.seed(7)
+passed = 0
+
+
+def run(name, source, expect_ok=True, **env):
+    STATE["source"] = "# comment line\n" + "\n".join(source) + "\n"
+    STATE["calls"].clear()
+    STATE["hc"].clear()
+    for f in ("summary.md", "output.txt"):
+        open(f"{WORK}/{f}", "w").close()
+    p = subprocess.run([sys.executable, "-I", SCRIPT], cwd=WORK, capture_output=True, text=True,
+                       env={**BASE_ENV, **{k: str(v) for k, v in env.items()}}, timeout=600)
+    out = open(f"{WORK}/summary.md").read()
+    writes = [c for c in STATE["calls"] if not c.startswith("GET")]
+    print(f"\n=== {name}: exit {p.returncode}, {len(STATE['calls'])} API calls ({len(writes)} writes)")
+    print(out.strip())
+    if (p.returncode == 0) != expect_ok:
+        print(p.stdout[-3000:], p.stderr[-3000:])
+        raise SystemExit(f"FAILED: {name}: expected {'success' if expect_ok else 'failure'}")
+    return out, writes
+
+
+def own_lists():
+    return [l for l in L.values() if "Block ads" in l["name"]]
+
+
+def check(expected, label=""):
+    global passed
+    own = own_lists()
+    items = [v for l in own for v in l["items"]]
+    assert sorted(items) == sorted(expected), f"{label} content mismatch: {len(items)} vs {len(expected)}"
+    assert len(items) == len(set(items)), "duplicates across lists"
+    assert all(0 < len(l["items"]) <= 1000 for l in own), "list size out of range"
+    pol = [r for r in R.values() if r["name"] == "Block ads"]
+    assert len(pol) == 1, "expected exactly one Block ads policy"
+    refs = set(re.findall(r"\$([0-9a-f-]{36})", pol[0]["traffic"]))
+    assert refs == {l["id"] for l in own}, "policy refs mismatch"
+    passed += 1
+    print(f"   ✔ {len(items):,} domains in {len(own)} lists, policy references all {len(refs)}")
+
+
+def ok(cond, msg):
+    global passed
+    assert cond, msg
+    passed += 1
+    print(f"   ✔ {msg}")
+
+
+def write_file(name, text):
+    with open(f"{WORK}/{name}", "w") as f:
+        f.write(text)
+
+
+# 63,000 synthetic domains; some share parents so allowlist/subdomain rules are exercised
+base = sorted({f"ad{i:05d}.track{i % 400}.example" for i in range(62500)} | {f"track{i}.example" for i in range(400)} | {f"cdn{i}.ads.example" for i in range(100)})
+# Other lists in the account: 5 used by a Whitelist policy
+for i in range(5):
+    lid = f"00000000-0000-0000-0000-00000000000{i}"
+    L[lid] = {"id": lid, "name": f"My list {i}", "type": "DOMAIN", "items": [f"x{i}.com"], "created_at": "2020-01-01"}
+R["wl"] = {"id": "wl", "name": "Whitelist", "action": "allow", "filters": ["dns"],
+           "traffic": " or ".join(f"any(dns.domains[*] in ${lid})" for lid in list(L))}
+
+out, w = run("fresh account", base)
+check(base)
+ok(STATE["hc"] == ["/start", "/"], "healthcheck pinged start + success")
+
+out, w = run("nothing changed", base)
+check(base)
+ok(not w and "No changes" in out, "no-change run makes no writes")
+
+src = sorted(set(random.sample(base, len(base) - 40)) | {f"new{i}.ads.example" for i in range(55)})
+out, w = run("OISD update +55 / -40", src)
+check(src)
+ok("commit_msg=Update domains list: +55 / -40 (63,015)" in open(f"{WORK}/output.txt").read(), "commit message has the counts")
+ok("Verified in Cloudflare" in out, "post-sync verification ran")
+
+write_file("allowlist.txt", "# allow\nnew1.ads.example\nhttps://track5.example/path\nsub.track7.example\nnot a domain!!\n")
+exp = [d for d in src if d != "new1.ads.example" and not (d == "track5.example" or d.endswith(".track5.example"))]
+out, w = run("allowlist (URL cleaned, subdomains, parent warning, invalid line)", src)
+check(exp)
+ok("stays blocked because its parent 'track7.example'" in out, "warns when a parent domain keeps a subdomain blocked")
+ok("skipped 1 invalid line" in out, "invalid allowlist line skipped with a warning")
+
+write_file("denylist.txt", "my-tracker.example.net\n*.telemetry.example.org\nad00007.track7.example\nnew1.ads.example\n")
+exp2 = sorted(set(exp) | {"my-tracker.example.net", "telemetry.example.org"})
+out, w = run("denylist (new, wildcard, already-in-OISD, allowlisted)", src)
+check(exp2)
+ok("1 denylist entries are also allowlisted" in out, "allowlist wins over denylist, with a warning")
+
+victim = own_lists()[3]
+del L[victim["id"]]
+out, w = run("drift: list deleted in dashboard", src)
+check(exp2)
+ok("drifted" in out, "drift detected and repaired")
+
+src_dry = src + ["dry-run-only.example"]
+before = {k: list(v["items"]) for k, v in L.items()}
+out, w = run("dry run with a pending change", src_dry, DRY_RUN="true")
+ok(not w, "dry run made zero writes")
+ok({k: v["items"] for k, v in L.items()} == before, "Cloudflare unchanged after dry run")
+ok("would be" in out and "Dry run" in out and not STATE["hc"], "dry run reports the plan and skips healthchecks")
+
+STATE["lossy"] = True
+src3 = src + ["lost-entry.example", "second.example"]
+out, w = run("verification catches silent data loss", src3, expect_ok=False)
+ok("Verification after sync failed" in out and STATE["hc"][-1] == "/fail", "failed verification fails the run and the healthcheck")
+STATE["lossy"] = False
+exp3 = sorted(set(exp2) | {"lost-entry.example", "second.example"})
+out, w = run("next run repairs it", src3)
+check(exp3)
+
+src4 = [d for i, d in enumerate(src3) if i % 20 != 0]
+exp4 = [d for d in exp3 if d in set(src4) or d in {"my-tracker.example.net", "telemetry.example.org"}]
+out, w = run("big spread-out removal -> repack", src4)
+check(exp4)
+ok("repack" in out, "fragmented lists repacked")
+
+out, w = run("truncated download refused", src4[:500], expect_ok=False)
+check(exp4)
+
+soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+STATE["token_expires"] = soon
+gh_soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=11)).strftime("%Y-%m-%d %H:%M:%S UTC")
+out, w = run("tokens about to expire", src4, GH_TOKEN_EXPIRES=gh_soon)
+ok("Cloudflare API token expires in 4 days" in out or "Cloudflare API token expires in 5 days" in out, "Cloudflare token expiry warned")
+ok("GitHub token in the block-ads-cron Worker expires in" in out, "GitHub token expiry warned")
+ok(STATE["hc"][-1] == "/fail", "token within 7 days fails the healthcheck so you get an alert")
+STATE["token_expires"] = None
+
+# Account full of unused lists: delete only what's needed, never one a policy uses
+for n in range(200):
+    lid = f"10000000-0000-0000-0000-{n:012d}"
+    L[lid] = {"id": lid, "name": f"Junk_{n}", "type": "DOMAIN", "items": [f"y{n}.com"], "created_at": f"2026-01-{n % 28 + 1:02d}"}
+others_before = len(L) - len(own_lists())
+out, w = run("account full of unused lists", src4 + ["zz-extra.example"])
+check(sorted(set(exp4) | {"zz-extra.example"}))
+ok(all(f"00000000-0000-0000-0000-00000000000{i}" in L for i in range(5)), "lists used by the Whitelist policy kept")
+ok(len(L) == 250, f"deleted exactly {others_before - (len(L) - len(own_lists()))} unused lists to fit 250")
+
+# Full of lists that policies use -> trim, stable across runs
+for lid in [k for k, l in L.items() if l["name"].startswith("Junk_")]:
+    del L[lid]
+for n in range(1, 220):
+    lid = f"30000000-0000-0000-0000-{n:012d}"
+    L[lid] = {"id": lid, "name": f"Used {n}", "type": "DOMAIN", "items": [f"u{n}.com"], "created_at": "2026-02-01"}
+    R[f"u{n}"] = {"id": f"u{n}", "name": f"Used {n}", "action": "allow", "filters": ["dns"], "traffic": f"any(dns.domains[*] in ${lid})"}
+free = 250 - (len(L) - len(own_lists()))
+out, w = run("full of lists in use -> trim", src4)
+items = sorted(v for l in own_lists() for v in l["items"])
+ok(len(items) == free * 1000, f"uploaded {len(items):,} domains into the {free} free slots")
+out, w = run("trimmed state stays stable", src4)
+ok(not w and sorted(v for l in own_lists() for v in l["items"]) == items, "same domains kept, no writes")
+
+print(f"\nALL {passed} CHECKS PASSED")

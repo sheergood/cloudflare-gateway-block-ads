@@ -2,7 +2,7 @@ name: Block ads update
 
 on:
   schedule:
-    # Off the top of the hour: GitHub drops many ":00" scheduled runs under load
+    # Backup only: GitHub rarely fires this on forks. The block-ads-cron Worker triggers runs every 2 hours.
     - cron: '23 */2 * * *'
   workflow_dispatch:
     inputs:
@@ -10,6 +10,15 @@ on:
         description: 'Force a full resync to Cloudflare even if nothing looks changed'
         type: boolean
         default: false
+      dry_run:
+        description: 'Dry run: show what would change in Cloudflare, change nothing'
+        type: boolean
+        default: false
+      gh_token_expires:
+        description: 'Set by the Worker: expiry of its GitHub token (leave empty)'
+        type: string
+        required: false
+        default: ''
   push:
     branches:
       - main
@@ -20,29 +29,50 @@ on:
       - 'block_ads_delete.sh'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: block-ads-update
   cancel-in-progress: false
 
 jobs:
+  test:
+    name: Test sync logic (mock Cloudflare)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run tests
+        run: python3 -I tests/test_sync.py
+
   block_ads_update:
+    name: Sync blocklist to Cloudflare
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Sync blocklist to Cloudflare
+        id: sync
         env:
           API_TOKEN: ${{ secrets.API_TOKEN }}
           ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
           HC_PING_URL: ${{ secrets.HC_PING_URL }}
           FORCE: ${{ inputs.force || 'false' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          GH_TOKEN_EXPIRES: ${{ inputs.gh_token_expires || '' }}
         run: python3 block_ads.py
 
       - name: Commit updated domains list
+        if: ${{ !inputs.dry_run }}
+        env:
+          COMMIT_MSG: ${{ steps.sync.outputs.commit_msg }}
         run: |
           git add oisd_small_domainswild2.txt
           if git diff --cached --quiet; then
@@ -51,5 +81,5 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update domains list"
+          git commit -m "${COMMIT_MSG:-Update domains list}"
           git push origin HEAD:main

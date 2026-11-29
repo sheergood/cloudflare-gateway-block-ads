@@ -3,7 +3,7 @@ A GitHub Actions script to automatically create and update Cloudflare Zero Trust
 
 The script works by periodically downloading the [OISD](https://oisd.nl/) small blocklist, splitting it into smaller chunks, uploading it to Cloudflare as multiple Domains lists, and then creating a policy that blocks all traffic to the domains in the lists.
 
-It runs every 2 hours and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
+It runs every 2 hours (triggered by a Cloudflare Worker cron, because GitHub's own schedule is unreliable on forks) and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
 
 Each run writes a summary (domains added/removed, lists patched, free list slots) to its page in the Actions tab.
 
@@ -32,6 +32,20 @@ Actions → **Block ads update** → **Run workflow**, tick **force**.
 
 ### Unblock a domain
 Add it to `allowlist.txt` and commit. Its subdomains are unblocked too. The next run (triggered by the push) removes it from Cloudflare. A subdomain can't be unblocked while its parent domain is on the blocklist; the run summary warns when that happens.
+
+### Block extra domains
+Add them to `denylist.txt` and commit. They're blocked on top of the OISD list, subdomains included. If a domain is in both files, `allowlist.txt` wins.
+
+### Preview changes without applying them
+Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run summary lists every change it would make. Nothing in Cloudflare or the repo is changed.
+
+### Safety checks on every run
+- The test suite (`tests/test_sync.py`, against a mock Cloudflare API) runs first. If it fails, the sync doesn't run.
+- After syncing, the script reads Cloudflare back and checks the list count, domain count and policy. A mismatch fails the run, and the next run repairs it.
+- Commits are labelled with what changed, for example `Update domains list: +118 / -2 (63,828)`.
+
+### Token expiry warnings
+Each run checks when the Cloudflare `API_TOKEN` expires. The `block-ads-cron` Worker also passes in its GitHub token's expiry date. A warning appears 14 days before either one expires. From 7 days out, the healthchecks.io check is marked failed, so you get an alert.
 
 ### Get alerted if syncing stops (recommended)
 GitHub does not notify you when scheduled runs silently stop. To catch that:

@@ -1,0 +1,4 @@
+# Your own domains to block, on top of the OISD list. One per line.
+# Blocking a domain also blocks its subdomains.
+# URLs and "*.example.com" are accepted and cleaned up; invalid lines are skipped with a warning.
+# If a domain is in both lists, allowlist.txt wins.
