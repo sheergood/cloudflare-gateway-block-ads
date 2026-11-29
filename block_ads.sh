@@ -64,6 +64,12 @@ current_lists_count=$(echo "${current_lists}" | jq -r --arg PREFIX "${PREFIX}" '
 # Count number of lists without $PREFIX in name
 current_lists_count_without_prefix=$(echo "${current_lists}" | jq -r --arg PREFIX "${PREFIX}" 'if (.result | length > 0) then .result | map(select(.name | contains($PREFIX) | not)) | length else 0 end') || error "Failed to count current lists without prefix"
 
+echo "Lists in account: $(echo "${current_lists}" | jq '.result | length') total, ${current_lists_count} with prefix '${PREFIX}', ${current_lists_count_without_prefix} without"
+if [[ ${current_lists_count_without_prefix} -gt 0 ]]; then
+    echo "Other lists (name pattern, digits stripped -> count):"
+    echo "${current_lists}" | jq -r --arg PREFIX "${PREFIX}" '.result[] | select(.name | contains($PREFIX) | not) | .name' | sed -E 's/[0-9]+/N/g' | sort | uniq -c
+fi
+
 # Ensure total_lists name is less than or equal to $MAX_LISTS - current_lists_count_without_prefix
 [[ ${total_lists} -le $((MAX_LISTS - current_lists_count_without_prefix)) ]] || error "The number of lists required (${total_lists}) is greater than the maximum allowed ($((MAX_LISTS - current_lists_count_without_prefix)))"
 
