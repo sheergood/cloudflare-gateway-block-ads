@@ -22,6 +22,7 @@ BASE_ENV = {
     "PATH": os.environ.get("PATH", ""), "API_TOKEN": "t", "ACCOUNT_ID": "acct",
     "CF_API_BASE": f"http://127.0.0.1:{PORT}/client/v4", "OISD_URL": f"http://127.0.0.1:{PORT}/source",
     "HC_PING_URL": f"http://127.0.0.1:{PORT}/hc", "VERIFY_DELAY": "0",
+    "API_MIN_INTERVAL": "0", "RATE_LIMIT_WAIT": "1", "FULL_CHECK": "false",
     "GITHUB_STEP_SUMMARY": f"{WORK}/summary.md", "GITHUB_OUTPUT": f"{WORK}/output.txt",
 }
 L, R = STATE["lists"], STATE["rules"]
@@ -32,6 +33,7 @@ passed = 0
 def run(name, source, expect_ok=True, **env):
     STATE["source"] = "# comment line\n" + "\n".join(source) + "\n"
     STATE["calls"].clear()
+    STATE["call_times"].clear()
     STATE["hc"].clear()
     for f in ("summary.md", "output.txt"):
         open(f"{WORK}/{f}", "w").close()
@@ -101,6 +103,27 @@ out, w = run("nothing changed", base)
 check(base)
 ok(not w and "No changes" in out, "no-change run makes no writes")
 
+STATE["page_size"] = 25   # 70 lists over 3 pages, rules too
+src_p = base + ["paged-new.example"]
+out, w = run("API returns results in pages of 25", src_p)
+check(src_p)
+ok(not [c for c in w if c.startswith("POST /lists")], "all lists found across pages: nothing recreated")
+STATE["ignore_page"] = True   # total_pages says 3 but ?page= is ignored
+out, w = run("API ignores ?page= (same page every time)", src_p + ["x-paged.example"], expect_ok=False)
+ok("listing is incomplete" in out and not w and len(own_lists()) == 64, "incomplete listing stops the run before any write")
+STATE["page_size"], STATE["ignore_page"] = None, False
+
+STATE["rate_limit_next"] = 3
+out, w = run("rate limited (429 x3, Retry-After: 1)", src_p)
+check(src_p)
+ok(STATE["rate_limit_next"] == 0, "all three 429s were hit and waited out, then the run finished")
+src_q = src_p + ["paced.example"]
+out, w = run("requests paced at 50 ms", src_q, API_MIN_INTERVAL="0.05")
+gaps = [b - a for a, b in zip(STATE["call_times"], STATE["call_times"][1:])]
+ok(gaps and min(gaps) >= 0.045, f"minimum gap between API requests {min(gaps) * 1000:.0f} ms")
+check(src_q)
+base = src_q
+
 src = sorted(set(random.sample(base, len(base) - 40)) | {f"new{i}.ads.example" for i in range(55)})
 out, w = run("OISD update +55 / -40", src)
 check(src)
@@ -125,6 +148,15 @@ del L[victim["id"]]
 out, w = run("drift: list deleted in dashboard", src)
 check(exp2)
 ok("drifted" in out, "drift detected and repaired")
+
+victim = own_lists()[5]
+swapped = victim["items"][0]
+victim["items"][0] = "swapped-in-dashboard.example"    # same count, different content
+out, w = run("content swapped in dashboard, normal run", src)
+ok("No changes" in out and "swapped-in-dashboard.example" in victim["items"], "quick check misses a same-count swap (expected)")
+out, w = run("daily full check", src, FULL_CHECK="true")
+ok("Daily full check" in out, "daily full check compares every domain")
+check(exp2)
 
 src_dry = src + ["dry-run-only.example"]
 before = {k: list(v["items"]) for k, v in L.items()}
@@ -223,5 +255,15 @@ ok(p.returncode == 0 and log[:2] == ["Update domains list: +1 / -0 (2)", "concur
 p, log = race(conflict=True)
 ok(p.returncode == 1 and "Could not rebase" in p.stdout and log[0] == "concurrent edit",
    "push race with a conflicting list edit fails cleanly without clobbering main")
+
+# block_ads_delete.sh: exact names only, dry run first
+dl_env = {"PATH": os.environ.get("PATH", ""), "API_TOKEN": "t", "ACCOUNT_ID": "acct", "CF_API_BASE": BASE_ENV["CF_API_BASE"]}
+before = set(L)
+p = subprocess.run(["bash", os.path.join(HERE, "..", "block_ads_delete.sh")], cwd=WORK, capture_output=True, text=True, env=dl_env)
+ok(p.returncode == 0 and set(L) == before and "Dry run" in p.stdout, "delete script dry run deletes nothing")
+p = subprocess.run(["bash", os.path.join(HERE, "..", "block_ads_delete.sh"), "--yes"], cwd=WORK, capture_output=True, text=True, env=dl_env)
+ok(p.returncode == 0 and not own_lists() and not [r for r in R.values() if r["name"] == "Block ads"],
+   "delete script removed every 'Block ads - NNN' list and the policy")
+ok("99999999-0000-0000-0000-000000000000" in L and "wl" in R, "delete script kept 'Block ads exceptions' and other policies")
 
 print(f"\nALL {passed} CHECKS PASSED")

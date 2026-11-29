@@ -45,6 +45,9 @@ Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run
 - The run stops before touching Cloudflare if the downloaded list would block a critical domain (google.com, cloudflare.com, github.com and others listed in `CRITICAL_DOMAINS` in `block_ads.py`). That usually means the source is broken or has been tampered with.
 - Only lists named exactly `Block ads - 001`, `Block ads - 002` and so on are managed. Your other lists are never changed, even if their names contain "Block ads".
 - If you push while a run is in progress, the run rebases its list commit onto yours and retries the push.
+- Every page of API results is read. If the API returns an incomplete listing, the run stops before changing anything.
+- Requests are paced under Cloudflare's 600 per minute limit. If a rate limit is hit anyway, the run waits as long as Cloudflare asks and then continues.
+- Once a day (the 00:xx UTC run) every domain in Cloudflare is compared, not just the counts, so an edit made in the dashboard is repaired within a day.
 - Commits are labelled with what changed, for example `Update domains list: +118 / -2 (63,828)`.
 
 ### Token expiry warnings

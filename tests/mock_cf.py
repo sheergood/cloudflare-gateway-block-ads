@@ -5,13 +5,19 @@ duplicates inside a list, lists referenced by a policy can't be deleted,
 policies can't reference unknown lists.
 """
 import json
+import math
 import re
 import threading
+import time
+import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"lists": {}, "rules": {}, "calls": [], "hc": [], "source": "",
-         "token_expires": None, "lossy": False}
+STATE = {"lists": {}, "rules": {}, "calls": [], "call_times": [], "hc": [], "source": "",
+         "token_expires": None, "lossy": False,
+         "page_size": None,        # paginate GET /lists and /rules with this many per page
+         "ignore_page": False,     # ...but always return page 1 (an API that ignores ?page=)
+         "rate_limit_next": 0}     # answer the next N API requests with 429 + Retry-After: 1
 LOCK = threading.Lock()
 REF = re.compile(r"\$([0-9a-f-]{36})")
 
@@ -51,7 +57,26 @@ class Handler(BaseHTTPRequestHandler):
             STATE["hc"].append(path[3:] or "/")
             return self.ok({})
         with LOCK:
+            if STATE["rate_limit_next"] > 0:
+                STATE["rate_limit_next"] -= 1
+                body = json.dumps({"success": False, "errors": [{"message": "rate limited"}]}).encode()
+                self.send_response(429)
+                self.send_header("Retry-After", "1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             STATE["calls"].append(f"{m} {re.sub(r'^.*/gateway', '', path)}")
+            STATE["call_times"].append(time.monotonic())
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+
+            def paged(rows):
+                size = STATE["page_size"]
+                if not size:
+                    return self.ok(rows, result_info={"page": 1, "total_pages": 1})
+                total = max(1, math.ceil(len(rows) / size))
+                page = 1 if STATE["ignore_page"] else int((query.get("page") or ["1"])[0])
+                return self.ok(rows[(page - 1) * size: page * size], result_info={"page": page, "total_pages": total})
             if path.endswith("/tokens/verify"):
                 if "/user/" in path:
                     return self.err(401, "not a user token")
@@ -66,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {k: v for k, v in l.items() if k != "items"} | {"count": len(l["items"])}
 
             if p == "/lists" and m == "GET":
-                return self.ok([meta(l) for l in lists.values()], result_info={"page": 1, "total_pages": 1})
+                return paged([meta(l) for l in lists.values()])
             if p == "/lists" and m == "POST":
                 b = self.body()
                 items = [i["value"] for i in b["items"]]
@@ -102,7 +127,13 @@ class Handler(BaseHTTPRequestHandler):
                     del lists[lid]
                     return self.ok({})
             if p == "/rules" and m == "GET":
-                return self.ok(list(rules.values()))
+                return paged(list(rules.values()))
+            mm = re.fullmatch(r"/rules/([^/]+)", p)
+            if mm and m == "DELETE":
+                if mm.group(1) not in rules:
+                    return self.err(404, "no rule")
+                del rules[mm.group(1)]
+                return self.ok({})
             if p == "/rules" and m in ("POST", "PUT") or re.fullmatch(r"/rules/[^/]+", p) and m == "PUT":
                 b = self.body()
                 for ref in REF.findall(b["traffic"]):

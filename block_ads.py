@@ -16,6 +16,9 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
   domain (google.com, cloudflare.com, github.com, ...): a sign the source is
   broken or tampered with.
 - Only lists named exactly "Block ads - NNN" are managed; anything else is left alone.
+- Once a day (the 00:xx UTC run) every domain is compared, not just counts.
+- Reads every page of API results; paces requests under Cloudflare's 600/min
+  limit and waits out a rate-limit block instead of failing.
 - Auto-repack when lists get fragmented, capacity warnings, job summary,
   optional healthchecks.io ping (HC_PING_URL).
 - When the account runs out of list slots: first delete DOMAIN lists that no
@@ -46,6 +49,9 @@ MIN_DOMAINS = 10000             # refuse to sync a suspiciously small download
 TOKEN_WARN_DAYS = 14            # warn this many days before a token expires
 TOKEN_ALERT_DAYS = 7            # ...and fail the healthcheck from here on
 VERIFY_DELAY = float(os.environ.get("VERIFY_DELAY", "5"))  # seconds between verification retries
+API_MIN_INTERVAL = float(os.environ.get("API_MIN_INTERVAL", "0.12"))  # <= ~500 requests/min (limit is 600)
+RATE_LIMIT_WAIT = float(os.environ.get("RATE_LIMIT_WAIT", "121"))   # Cloudflare blocks for 120 s after a 429
+MAX_PAGES = 50
 SOURCE_URL = os.environ.get("OISD_URL", "https://small.oisd.nl/domainswild2")
 LIST_FILE = "oisd_small_domainswild2.txt"
 ALLOW_FILE = "allowlist.txt"
@@ -62,6 +68,8 @@ DENY_FILE = "denylist.txt"
 API_TOKEN = os.environ.get("API_TOKEN", "")
 ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "")
 FORCE = os.environ.get("FORCE", "false").lower() == "true"
+_full = os.environ.get("FULL_CHECK", "").lower()   # "true" / "false" / unset = the 00:xx UTC run
+FULL_CHECK = _full == "true" or (_full != "false" and datetime.datetime.now(datetime.timezone.utc).hour == 0)
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 GH_TOKEN_EXPIRES = os.environ.get("GH_TOKEN_EXPIRES", "").strip()
 HC_URL = os.environ.get("HC_PING_URL", "").strip().rstrip("/")
@@ -118,12 +126,28 @@ def healthcheck(suffix="", body=""):
 
 
 # ------------------------------------------------------------------- http ---
+_last_request = 0.0
+
+
+def pace():
+    """Space out API requests so a big sync never trips Cloudflare's rate limit."""
+    global _last_request
+    gap = API_MIN_INTERVAL - (time.monotonic() - _last_request)
+    if gap > 0:
+        time.sleep(gap)
+    _last_request = time.monotonic()
+
+
 def http(method, url, payload=None, headers=None, retries=6):
     data = json.dumps(payload).encode() if payload is not None else None
     short = url.replace(API_BASE, "").replace(f"/accounts/{ACCOUNT_ID}", "") if ACCOUNT_ID else url
+    is_api = url.startswith(API_BASE)
     last = None
     for attempt in range(retries):
         req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+        if is_api:
+            pace()
+        retry_after = None
         try:
             with urllib.request.urlopen(req, timeout=90) as r:
                 return r.read()
@@ -132,9 +156,14 @@ def http(method, url, payload=None, headers=None, retries=6):
             if e.code != 429 and e.code < 500:
                 raise RuntimeError(f"{method} {short} -> HTTP {e.code}: {body}")
             last = f"HTTP {e.code}"
+            if e.code == 429:
+                try:
+                    retry_after = float(e.headers.get("Retry-After"))
+                except (TypeError, ValueError):
+                    retry_after = RATE_LIMIT_WAIT
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             last = str(e)
-        wait = min(2 ** attempt * 2, 60)
+        wait = retry_after if retry_after is not None else min(2 ** attempt * 2, 60)
         log(f"{method} {short} -> {last}, retry in {wait}s")
         time.sleep(wait)
     raise RuntimeError(f"{method} {short} failed after {retries} attempts ({last})")
@@ -177,11 +206,29 @@ def flatten(x):
 
 
 def cf_get_all(path):
-    resp = cf("GET", path)
-    info = resp.get("result_info") or {}
-    if int(info.get("total_pages") or 1) > 1:
-        warn(f"GET {path} returned only page 1 of {info.get('total_pages')}")
-    return list(flatten(resp.get("result")))
+    """GET every page. Stops when a page adds nothing new, so an API that ignores
+    `page` can't cause a loop or duplicates."""
+    out, seen, page = [], set(), 1
+    while True:
+        sep = "&" if "?" in path else "?"
+        resp = cf("GET", path if page == 1 else f"{path}{sep}page={page}")
+        added = 0
+        for item in flatten(resp.get("result")):
+            key = item.get("id") if isinstance(item, dict) and item.get("id") else json.dumps(item, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                out.append(item)
+                added += 1
+        info = resp.get("result_info") or {}
+        total = int(info.get("total_pages") or 1)
+        if page >= total:
+            return out
+        if added == 0:  # a page beyond the first repeated earlier results: we can't see everything
+            raise RuntimeError(f"GET {path}: page {page} of {total} repeated earlier results, so the listing is "
+                               "incomplete. Stopping before any change rather than acting on partial data.")
+        if page >= MAX_PAGES:
+            raise RuntimeError(f"GET {path}: more than {MAX_PAGES} pages")
+        page += 1
 
 
 # ----------------------------------------------------------------- tokens ---
@@ -436,12 +483,14 @@ def main():
     managed_count = sum(int(l.get("count") or 0) for l in managed)
     in_sync = (policy is not None and managed_count == len(target)
                and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK)
-    if not file_changed and not FORCE and in_sync:
+    if not file_changed and not FORCE and in_sync and not FULL_CHECK:
         note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync")
         return finish(len(managed), len(others), "no changes")
 
     if not file_changed and not in_sync:
         note("Cloudflare drifted from the repo list, repairing")
+    elif FULL_CHECK and not file_changed and not FORCE:
+        note("Daily full check: comparing every domain in Cloudflare")
 
     # Current contents of every managed list
     current = {}
