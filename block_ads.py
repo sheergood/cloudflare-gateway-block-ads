@@ -32,6 +32,7 @@ Standard library only.
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -238,7 +239,7 @@ def days_until(text):
         return None, None
     when = datetime.datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc)
     days = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400
-    return int(days), m.group(1)
+    return math.floor(days), m.group(1)  # floor: 12 hours past expiry is -1 (expired), not 0
 
 
 def check_expiry(name, text, how):
@@ -314,16 +315,26 @@ def build_desired():
     raw = http("GET", SOURCE_URL).decode(errors="replace")
     source = {l.strip().lower() for l in raw.splitlines()
               if l.strip() and not l.lstrip().startswith(("#", "!"))}
-    if len(source) < MIN_DOMAINS:
-        raise RuntimeError(f"Download looks broken: only {len(source)} domains (< {MIN_DOMAINS})")
-    tripped = sorted({s for c in CRITICAL_DOMAINS for s in suffixes(c) if s in source})
+    # The critical domains, every parent, and the bare TLD ("com" would block all of .com)
+    critical = {s for c in CRITICAL_DOMAINS for s in suffixes(c) + [c.rsplit(".", 1)[-1]]}
+    tripped = sorted(critical & source)
     if tripped:
         raise RuntimeError(f"Source list would block critical domain(s): {', '.join(tripped)}. "
                            "It looks broken or tampered with, so nothing was synced. Check the source; "
                            "if this is intended, remove the domain from CRITICAL_DOMAINS in block_ads.py.")
+    invalid = sorted(d for d in source if not DOMAIN_RE.match(d))
+    if invalid:  # one bad entry would otherwise make Cloudflare reject the upload on every run
+        warn(f"Source: skipped {len(invalid)} invalid entr{'y' if len(invalid) == 1 else 'ies'}: {', '.join(invalid[:5])}")
+        source -= set(invalid)
+    if len(source) < MIN_DOMAINS:
+        raise RuntimeError(f"Download looks broken: only {len(source)} domains (< {MIN_DOMAINS})")
 
     allow = set(read_user_file(ALLOW_FILE))
     deny = set(read_user_file(DENY_FILE))
+    tripped = sorted(critical & deny)
+    if tripped:
+        raise RuntimeError(f"{DENY_FILE} would block critical domain(s): {', '.join(tripped)}. "
+                           "Nothing was synced. Remove the entry (or the domain from CRITICAL_DOMAINS).")
     is_allowed = lambda d: any(s in allow for s in suffixes(d))
     merged = source | deny
     desired = sorted(d for d in merged if not is_allowed(d))
@@ -461,7 +472,11 @@ def main():
     managed = sorted((l for l in lists if is_managed(l)), key=lambda l: l.get("name") or "")
     others = [l for l in lists if not is_managed(l)]
     rules = cf_get_all("/rules")
-    policy = next((r for r in rules if r.get("name") == PREFIX), None)
+    policies = [r for r in rules if r.get("name") == PREFIX]
+    policy = policies[0] if policies else None
+    if len(policies) > 1:
+        warn(f"{len(policies)} policies are named '{PREFIX}'; only {policy['id']} is managed. "
+             "Delete the extra one(s) in the dashboard, or lists they reference can't be cleaned up.")
 
     needed = -(-len(desired) // MAX_LIST_SIZE)
     capacity = MAX_LISTS - len(others)
