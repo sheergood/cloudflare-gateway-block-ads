@@ -264,6 +264,17 @@ p, log = race(conflict=True)
 ok(p.returncode == 1 and "Could not rebase" in p.stdout and log[0] == "concurrent edit",
    "push race with a conflicting list edit fails cleanly without clobbering main")
 
+# commit_list.sh: GitHub unreachable -> retried as a network error (no rebase), fails cleanly
+root = tempfile.mkdtemp(prefix="block-ads-git-")
+git(root, "init", "-q", "runner")
+runner = f"{root}/runner"
+open(f"{runner}/oisd_small_domainswild2.txt", "w").write("a.example\n")
+git(runner, "remote", "add", "origin", f"file://{root}/missing.git")
+p = subprocess.run(["bash", os.path.join(HERE, "..", "commit_list.sh")], cwd=runner, capture_output=True, text=True,
+                   env={"PATH": os.environ.get("PATH", ""), "HOME": root, "RETRY_DELAY": "0", "GIT_TIMEOUT": "10"})
+ok(p.returncode == 1 and p.stdout.count("Push failed (GitHub unreachable") == 5 and "rebasing" not in p.stdout
+   and "Push still failing after 5 attempts" in p.stdout, "unreachable GitHub: 5 bounded retries, no rebase, clean failure")
+
 # block_ads_delete.sh: exact names only, dry run first
 dl_env = {"PATH": os.environ.get("PATH", ""), "API_TOKEN": "t", "ACCOUNT_ID": "acct", "CF_API_BASE": BASE_ENV["CF_API_BASE"]}
 before = set(L)

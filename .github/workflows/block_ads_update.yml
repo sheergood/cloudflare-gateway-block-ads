@@ -70,6 +70,7 @@ jobs:
         run: python3 block_ads.py
 
       - name: Commit updated domains list
+        timeout-minutes: 10
         # Only from main: commit_list.sh pushes HEAD to main, which from another branch would push that branch too
         if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
         env:
