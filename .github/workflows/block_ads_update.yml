@@ -43,6 +43,9 @@ concurrency:
 jobs:
   test:
     name: Test sync logic (mock Cloudflare)
+    # Only when the code changes (a push to main). Scheduled and Worker-triggered runs use
+    # code that already passed, so re-testing it every run would only waste compute.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -55,6 +58,8 @@ jobs:
   block_ads_update:
     name: Sync blocklist to Cloudflare
     needs: test
+    # Run when the tests passed, or were skipped because the code didn't change
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

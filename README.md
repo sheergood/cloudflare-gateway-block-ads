@@ -40,7 +40,7 @@ Add them to `denylist.txt` and commit. They're blocked on top of the OISD list, 
 Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run summary lists every change it would make. Nothing in Cloudflare or the repo is changed.
 
 ### Safety checks on every run
-- The test suite (`tests/test_sync.py`, against a mock Cloudflare API) runs first. If it fails, the sync doesn't run.
+- The test suite (`tests/test_sync.py`, against a mock Cloudflare API) runs whenever the code changes (a push to main). If it fails, that sync doesn't run. Scheduled runs skip it, since their code already passed.
 - After syncing, the script reads Cloudflare back and checks the list count, domain count and policy. A mismatch fails the run, and the next run repairs it.
 - The run stops before touching Cloudflare if the downloaded list would block a critical domain (google.com, cloudflare.com, github.com and others listed in `CRITICAL_DOMAINS` in `block_ads.py`). That usually means the source is broken or has been tampered with.
 - Only lists named exactly `Block ads - 001`, `Block ads - 002` and so on are managed. Your other lists are never changed, even if their names contain "Block ads".
