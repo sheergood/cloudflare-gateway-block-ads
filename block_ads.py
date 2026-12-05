@@ -35,6 +35,7 @@ Standard library only.
 """
 import datetime
 import hashlib
+from http.client import HTTPException
 import json
 import math
 import os
@@ -95,7 +96,7 @@ SUMMARY_FILE = os.environ.get("GITHUB_STEP_SUMMARY")
 OUTPUT_FILE = os.environ.get("GITHUB_OUTPUT")
 LIST_REF = re.compile(r"\$([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
 MANAGED_RE = re.compile(rf"^{re.escape(PREFIX)} - \d+$")
-DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{2,63}$")
+DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
 
 summary = []
 alerts = []                     # reasons to fail the healthcheck even though the sync worked
@@ -142,7 +143,7 @@ def write_log(result):
         run = (f"[{run_id}]({os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
                f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{run_id})") if run_id else "local"
         event = os.environ.get("GITHUB_EVENT_NAME", "")
-        trigger = {"schedule": "GitHub schedule", "push": "code push"}.get(
+        trigger = {"schedule": "GitHub schedule", "push": "push to main"}.get(
             event, ("Worker" if GH_TOKEN_EXPIRES else "manual") if event == "workflow_dispatch" else "local")
         trigger += "".join(f", {f}" for f, on in (("force", FORCE), ("full check", FULL_CHECK)) if on)
         notes = rec.get("repairs", []) + [l.removeprefix("⚠️ ") for l in summary if l.startswith("⚠️")]
@@ -168,9 +169,9 @@ def write_log(result):
 
 
 def set_output(key, value):
-    if OUTPUT_FILE:
+    if OUTPUT_FILE:  # one line per value: a newline (e.g. in an API error) breaks the file's format
         with open(OUTPUT_FILE, "a") as f:
-            f.write(f"{key}={value}\n")
+            f.write(f"{key}={' '.join(str(value).split())}\n")
 
 
 def healthcheck(suffix="", body=""):
@@ -202,7 +203,8 @@ def http(method, url, payload=None, headers=None, retries=6):
     is_api = url.startswith(API_BASE)
     last = None
     for attempt in range(retries):
-        req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+        req = urllib.request.Request(url, data=data, method=method,
+                                     headers={"User-Agent": "cloudflare-gateway-block-ads", **(headers or {})})
         if is_api:
             pace()
         retry_after = None
@@ -219,8 +221,8 @@ def http(method, url, payload=None, headers=None, retries=6):
                     retry_after = float(e.headers.get("Retry-After"))
                 except (TypeError, ValueError):
                     retry_after = RATE_LIMIT_WAIT
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            last = str(e)
+        except (OSError, HTTPException) as e:  # network, TLS, timeouts, truncated responses
+            last = f"{type(e).__name__}: {e}"
         wait = retry_after if retry_after is not None else min(2 ** attempt * 2, 60)
         log(f"{method} {short} -> {last}, retry in {wait}s")
         time.sleep(wait)
@@ -291,10 +293,13 @@ def cf_get_all(path):
 
 # ----------------------------------------------------------------- tokens ---
 def days_until(text):
-    m = re.search(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})", text or "")
+    m = re.search(r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}))?", text or "")
     if not m:
+        if text:
+            log(f"Could not read an expiry date from {text!r}")
         return None, None
-    when = datetime.datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    when = datetime.datetime.strptime(f"{m.group(1)} {m.group(2) or '00:00:00'}",
+                                      "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc)
     days = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400
     return math.floor(days), m.group(1)  # floor: 12 hours past expiry is -1 (expired), not 0
 
@@ -495,6 +500,8 @@ def verify(final_ids, expected_count):
             problems.append("policy missing")
         elif policy_list_ids(policy) != set(final_ids):
             problems.append("policy does not reference exactly the synced lists")
+        elif policy.get("action") != "block":
+            problems.append(f"policy action is {policy.get('action')!r}, not 'block'")
         if not problems:
             note(f"Verified in Cloudflare: {count:,} domains in {len(ids)} lists, policy references all of them")
             return
@@ -508,9 +515,15 @@ def list_number(name):
     return int(m.group(1)) if m else 0
 
 
+RAW = {}   # (list id, lowercased value) -> the value exactly as Cloudflare holds it
+
+
 def read_list(l):
-    vals = {(i.get("value") or "").lower() for i in cf_get_all(f"/lists/{l['id']}/items?limit={MAX_LIST_SIZE}")
-            if isinstance(i, dict) and i.get("value")}
+    vals = set()
+    for i in cf_get_all(f"/lists/{l['id']}/items?limit={MAX_LIST_SIZE}"):
+        if isinstance(i, dict) and i.get("value"):
+            vals.add(i["value"].lower())
+            RAW[(l["id"], i["value"].lower())] = i["value"]
     if l.get("count") is not None and len(vals) != int(l["count"]):
         raise RuntimeError(f"List {l['name']} reports {l['count']} items but API returned {len(vals)}")
     return vals
@@ -545,8 +558,9 @@ def main():
     if old and not FORCE and len(desired) < 0.5 * len(old):
         raise RuntimeError(f"List shrank from {len(old)} to {len(desired)} domains; refusing (run with force to override)")
     file_changed = sorted(set(old)) != desired
-    with open(LIST_FILE, "w") as f:
-        f.write("\n".join(desired) + "\n")
+    if not DRY_RUN:
+        with open(LIST_FILE, "w") as f:
+            f.write("\n".join(desired) + "\n")
     added_vs_repo, removed_vs_repo = len(dset - set(old)), len(set(old) - dset)
     set_output("commit_msg", f"Update domains list: +{added_vs_repo} / -{removed_vs_repo} ({len(desired):,})")
 
@@ -556,6 +570,9 @@ def main():
     rules = cf_get_all("/rules")
     policies = [r for r in rules if r.get("name") == PREFIX]
     policy = policies[0] if policies else None
+    if policy is not None and policy.get("enabled") is False:
+        warn(f"The '{PREFIX}' policy is disabled in Cloudflare, so nothing is being blocked. "
+             "Enable it in Zero Trust → Gateway → Firewall policies → DNS (the sync leaves it as you set it).")
     if len(policies) > 1:
         warn(f"{len(policies)} policies are named '{PREFIX}'; only {policy['id']} is managed. "
              "Delete the extra one(s) in the dashboard, or lists they reference can't be cleaned up.")
@@ -581,7 +598,8 @@ def main():
     managed_ids = {l["id"] for l in managed}
     managed_count = sum(int(l.get("count") or 0) for l in managed)
     in_sync = (policy is not None and managed_count == len(target)
-               and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK)
+               and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK
+               and policy.get("action") == "block")
     prefetched = {}
     if not file_changed and not FORCE and in_sync and not FULL_CHECK:
         rec["cloudflare"] = "none"
@@ -600,6 +618,9 @@ def main():
                              f"{', '.join(problems)}, so compared all {len(managed)}")
         note(f"Cloudflare was edited outside this sync: {what} and found {', '.join(problems)}. "
              "Comparing every list and repairing")
+    elif not managed:
+        rec["comparison"] = "none (first upload)"
+        note("Nothing in Cloudflare yet: uploading every domain")
     elif not file_changed and not in_sync:
         rec["comparison"] = f"all {len(managed)} lists (counts didn't match: drift)"
         note("Cloudflare drifted from the repo list, repairing")
@@ -617,7 +638,7 @@ def main():
     missing = (tset - held) - (tset - old_set)
     unwanted = (held - tset) - (old_set - tset)
     dupes = sum(len(v) for v in current.values()) - len(held)
-    rec["repairs"] = [t for t in (
+    rec["repairs"] = [] if not managed else [t for t in (
         missing and f"re-added {len(missing)} missing: {short(missing)}",
         unwanted and f"removed {len(unwanted)} unwanted: {short(unwanted)}",
         dupes and f"removed {dupes} duplicates") if t]
@@ -668,7 +689,7 @@ def main():
     for lid in keep:
         if append[lid] or remove[lid]:
             log(f"Patching {names[lid]}: +{len(append[lid])} -{len(remove[lid])}")
-            write("PATCH", f"/lists/{lid}", {"append": [{"value": v} for v in append[lid]], "remove": remove[lid]})
+            write("PATCH", f"/lists/{lid}", {"append": [{"value": v} for v in append[lid]], "remove": [RAW.get((lid, v), v) for v in remove[lid]]})
             patched += 1
 
     new_ids = []
@@ -683,7 +704,7 @@ def main():
     final_ids = keep + new_ids
     if not final_ids:
         raise RuntimeError("No lists to reference in the policy")
-    if policy is None or policy_list_ids(policy) != set(final_ids) or FORCE:
+    if policy is None or policy_list_ids(policy) != set(final_ids) or policy.get("action") != "block" or FORCE:
         upsert_policy(policy, final_ids)
         policy_note = ("policy would be " if DRY_RUN else "policy ") + ("created" if policy is None else "updated")
     else:

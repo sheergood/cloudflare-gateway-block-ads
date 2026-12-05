@@ -190,9 +190,11 @@ check(exp2)
 src_dry = src + ["dry-run-only.example"]
 before = {k: list(v["items"]) for k, v in L.items()}
 rows_before = len(log_rows())
+list_before = open(f"{WORK}/oisd_small_domainswild2.txt").read()
 out, w = run("dry run with a pending change", src_dry, DRY_RUN="true")
 ok(len(log_rows()) == rows_before, "sync log: dry runs add no row")
 ok(not w, "dry run made zero writes")
+ok(open(f"{WORK}/oisd_small_domainswild2.txt").read() == list_before, "dry run leaves the repo's domains list alone")
 ok({k: v["items"] for k, v in L.items()} == before, "Cloudflare unchanged after dry run")
 ok("would be" in out and "Dry run" in out and not STATE["hc"], "dry run reports the plan and skips healthchecks")
 
@@ -228,9 +230,47 @@ write_file("denylist.txt", open(f"{WORK}/denylist.txt").read() + "github.com\n")
 out, w = run("tripwire: critical domain in denylist", src4, expect_ok=False)
 ok("denylist.txt would block critical domain(s): github.com" in out and not w, "denylist can't block a critical domain")
 write_file("denylist.txt", open(f"{WORK}/denylist.txt").read().replace("github.com\n", ""))
-out, w = run("invalid source entries skipped", src4 + ["bad domain.example", "-lead.example", "*.wild.example"])
-ok("Source: skipped 3 invalid entries" in out, "invalid source entries skipped with a warning, upload succeeds")
+out, w = run("invalid source entries skipped", src4 + ["bad domain.example", "-lead.example", "*.wild.example", "192.168.1.10"])
+ok("Source: skipped 4 invalid entries" in out, "invalid source entries (an IP address too) skipped with a warning, upload succeeds")
 check(exp4)
+
+STATE["truncate_next"] = 1
+out, w = run("API response cut off mid-body", src4)
+ok(STATE["truncate_next"] == 0 and "No changes" in out, "a truncated response (IncompleteRead) is retried, not fatal")
+
+pol = lambda: next(r for r in R.values() if r["name"] == "Block ads")
+pol()["enabled"] = False
+out, w = run("policy disabled in the dashboard", src4)
+ok("policy is disabled in Cloudflare" in out and pol()["enabled"] is False and "policy is disabled" in log_rows()[0],
+   "a disabled policy is warned about (and logged), and left as the user set it")
+pol()["enabled"] = True
+pol()["action"] = "allow"
+out, w = run("policy action changed in the dashboard", src4)
+ok(pol()["action"] == "block" and "Verified" in out, "a policy no longer set to block is repaired and verified")
+check(exp4)
+
+victim = own_lists()[2]
+victim["items"][0] = "Mixed.Case-Edit.example"
+out, w = run("mixed-case entry added in the dashboard", src4, FULL_CHECK="true")
+ok(all(v != "Mixed.Case-Edit.example" for l in own_lists() for v in l["items"]), "a mixed-case dashboard entry is removed")
+check(exp4)
+
+for lid in [l["id"] for l in own_lists()]:
+    del L[lid]
+for rid in [k for k, r in R.items() if r["name"] == "Block ads"]:
+    del R[rid]
+out, w = run("first upload into an empty account (repo list already there)", src4)
+row = log_rows()[0]
+ok("Nothing in Cloudflare yet" in out and "none (first upload)" in row and "re-added" not in row,
+   "a first upload isn't logged as tens of thousands of repairs")
+check(exp4)
+
+p = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import block_ads as b; "
+                    "b.set_output('k', 'line one\\nline two'); print(b.days_until('2099-01-01')[0] > 0, b.days_until('soon')[0])",
+                    os.path.join(HERE, "..")], cwd=WORK, capture_output=True, text=True,
+                   env={**BASE_ENV, "GITHUB_OUTPUT": f"{WORK}/out2.txt"})
+ok(open(f"{WORK}/out2.txt").read() == "k=line one line two\n" and p.stdout.strip().splitlines()[-1] == "True None",
+   "outputs stay on one line; a date-only token expiry is read")
 
 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
 STATE["token_expires"] = soon
@@ -289,15 +329,15 @@ def race(conflict):
     p = subprocess.run(["bash", os.path.join(HERE, "..", "commit_list.sh")], cwd=runner, capture_output=True, text=True,
                        env={"PATH": os.environ.get("PATH", ""), "HOME": root, "COMMIT_MSG": "Update domains list: +1 / -0 (2)", "RETRY_DELAY": "0"})
     log = git(root, "--git-dir=origin.git", "log", "--format=%s", "main").stdout.split("\n")
-    return p, log
+    return p, log, git(root, "--git-dir=origin.git", "show", "main:oisd_small_domainswild2.txt").stdout
 
 
-p, log = race(conflict=False)
+p, log, _ = race(conflict=False)
 ok(p.returncode == 0 and log[:2] == ["Update domains list: +1 / -0 (2)", "concurrent edit"],
    "push race: list commit rebased on top of a concurrent push and pushed")
-p, log = race(conflict=True)
-ok(p.returncode == 1 and "Could not rebase" in p.stdout and log[0] == "concurrent edit",
-   "push race with a conflicting list edit fails cleanly without clobbering main")
+p, log, listed = race(conflict=True)
+ok(p.returncode == 0 and log[:2] == ["Update domains list: +1 / -0 (2)", "concurrent edit"] and listed == "a.example\nb.example\n"
+   and "Kept this run's" in p.stdout, "push race on the list itself: this run's list (what Cloudflare holds) wins")
 
 # commit_list.sh: the sync log
 HEADER = "# Sync log\n\n| Time (UTC) | Run |\n|---|---|\n"
@@ -358,6 +398,7 @@ ok(p.returncode == 1 and p.stdout.count("Push failed (GitHub unreachable") == 5 
 
 # block_ads_delete.sh: exact names only, dry run first
 dl_env = {"PATH": os.environ.get("PATH", ""), "API_TOKEN": "t", "ACCOUNT_ID": "acct", "CF_API_BASE": BASE_ENV["CF_API_BASE"]}
+STATE["page_size"] = 10   # make the delete script page through the listings
 before = set(L)
 p = subprocess.run(["bash", os.path.join(HERE, "..", "block_ads_delete.sh")], cwd=WORK, capture_output=True, text=True, env=dl_env)
 ok(p.returncode == 0 and set(L) == before and "Dry run" in p.stdout, "delete script dry run deletes nothing")
@@ -365,5 +406,7 @@ p = subprocess.run(["bash", os.path.join(HERE, "..", "block_ads_delete.sh"), "--
 ok(p.returncode == 0 and not own_lists() and not [r for r in R.values() if r["name"] == "Block ads"],
    "delete script removed every 'Block ads - NNN' list and the policy")
 ok("99999999-0000-0000-0000-000000000000" in L and "wl" in R, "delete script kept 'Block ads exceptions' and other policies")
+ok(len(L) > 10, f"delete script read all {len(L)} remaining lists across pages of 10")
+STATE["page_size"] = None
 
 print(f"\nALL {passed} CHECKS PASSED")

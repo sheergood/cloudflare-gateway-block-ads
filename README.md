@@ -3,7 +3,7 @@ A GitHub Actions script to automatically create and update Cloudflare Zero Trust
 
 The script works by periodically downloading the [OISD](https://oisd.nl/) small blocklist, splitting it into smaller chunks, uploading it to Cloudflare as multiple Domains lists, and then creating a policy that blocks all traffic to the domains in the lists.
 
-It runs every 6 hours, at 00:23, 06:23, 12:23 and 18:23 UTC (triggered by a Cloudflare Worker cron, because GitHub's own schedule is unreliable on forks) and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
+It runs every 6 hours, at 00:23, 06:23, 12:23 and 18:23 UTC (triggered by a Cloudflare Worker cron; the workflow has no GitHub `schedule:` because GitHub disables scheduled workflows on forks) and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
 
 Each run writes a summary (domains added/removed, lists patched, free list slots) to its page in the Actions tab.
 
@@ -40,7 +40,8 @@ Add them to `denylist.txt` and commit. They're blocked on top of the OISD list, 
 Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run summary lists every change it would make. Nothing in Cloudflare or the repo is changed.
 
 ### Safety checks on every run
-- The test suite (`tests/test_sync.py`, against a mock Cloudflare API) runs whenever the code changes (a push to main). If it fails, that sync doesn't run. Scheduled runs skip it, since their code already passed.
+- The test suite (`tests/test_sync.py`, against a mock Cloudflare API) runs on every pull request and every push to main. If it fails on a push, that sync doesn't run. Worker-triggered runs skip it, since their code already passed.
+- If the "Block ads" policy is disabled in Cloudflare, every run warns (it's left as you set it). If its action is changed from block, the run changes it back.
 - After syncing, the script reads Cloudflare back and checks the list count, domain count and policy. A mismatch fails the run, and the next run repairs it.
 - The run stops before touching Cloudflare if the downloaded list would block a critical domain (google.com, cloudflare.com, github.com and others listed in `CRITICAL_DOMAINS` in `block_ads.py`). That usually means the source is broken or has been tampered with.
 - Only lists named exactly `Block ads - 001`, `Block ads - 002` and so on are managed. Your other lists are never changed, even if their names contain "Block ads".

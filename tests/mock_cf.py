@@ -17,7 +17,8 @@ STATE = {"lists": {}, "rules": {}, "calls": [], "call_times": [], "hc": [], "sou
          "token_expires": None, "lossy": False,
          "page_size": None,        # paginate GET /lists and /rules with this many per page
          "ignore_page": False,     # ...but always return page 1 (an API that ignores ?page=)
-         "rate_limit_next": 0}     # answer the next N API requests with 429 + Retry-After: 1
+         "rate_limit_next": 0,     # answer the next N API requests with 429 + Retry-After: 1
+         "truncate_next": 0}       # cut the next N API responses off mid-body (IncompleteRead)
 LOCK = threading.Lock()
 REF = re.compile(r"\$([0-9a-f-]{36})")
 
@@ -28,6 +29,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, code, obj):
         body = json.dumps(obj).encode()
+        if STATE["truncate_next"] > 0 and self.path.startswith("/client/v4"):
+            STATE["truncate_next"] -= 1
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body) + 50))
+            self.end_headers()
+            self.wfile.write(body[:len(body) // 2])
+            self.close_connection = True
+            return
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

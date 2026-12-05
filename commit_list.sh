@@ -51,9 +51,17 @@ for attempt in 1 2 3 4 5; do
         continue
     fi
     if ! git rebase -q "origin/$BRANCH"; then
-        git rebase --abort || true
-        echo "::error::Could not rebase the list commit onto $BRANCH (someone else changed $FILE)"
-        exit 1
+        # Another run committed the list meanwhile (pushes in quick succession). This run's list is
+        # what Cloudflare holds now, so it wins. sync_log.md merges itself (merge=union).
+        conflicted=$(git diff --name-only --diff-filter=U)
+        if [ "$conflicted" = "$FILE" ] && git checkout -q --theirs -- "$FILE" && git add "$FILE" \
+                && GIT_EDITOR=true git rebase --continue >/dev/null; then
+            echo "Kept this run's $FILE over the one committed meanwhile (it matches Cloudflare now)"
+        else
+            git rebase --abort || true
+            echo "::error::Could not rebase the list commit onto $BRANCH (conflict in: ${conflicted//$'\n'/, })"
+            exit 1
+        fi
     fi
 done
 
