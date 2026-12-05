@@ -1,10 +1,9 @@
 name: Block ads update
 
+# Runs are triggered by the block-ads-cron Cloudflare Worker every 6 hours (00:23, 06:23, 12:23,
+# 18:23 UTC). No `schedule:` here on purpose: GitHub disables scheduled workflows on forks
+# (and after 60 days without activity); healthchecks.io alerts if runs stop.
 on:
-  schedule:
-    # Daily backup only. The block-ads-cron Worker triggers runs every 6 hours (00:23, 06:23, 12:23,
-    # 18:23 UTC); a schedule as frequent here would duplicate its runs and waste compute.
-    - cron: '47 9 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -24,6 +23,9 @@ on:
         type: string
         required: false
         default: ''
+  pull_request:   # tests only: a PR never syncs
+    branches:
+      - main
   push:
     branches:
       - main
@@ -31,22 +33,22 @@ on:
       - 'README.md'
       - 'LICENSE'
       - 'oisd_small_domainswild2.txt'
-      - 'block_ads_delete.sh'
       - 'sync_log.md'
 
 permissions:
   contents: read
 
 concurrency:
-  group: block-ads-update
+  # PR test runs get their own group: a queued PR run must never cancel a queued sync
+  group: block-ads-update${{ github.event_name == 'pull_request' && format('-pr-{0}', github.ref) || '' }}
   cancel-in-progress: false
 
 jobs:
   test:
     name: Test sync logic (mock Cloudflare)
-    # Only when the code changes (a push to main). Scheduled and Worker-triggered runs use
+    # Only when the code changes (a pull request or a push to main). Worker-triggered runs use
     # code that already passed, so re-testing it every run would only waste compute.
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -60,7 +62,7 @@ jobs:
     name: Sync blocklist to Cloudflare
     needs: test
     # Run when the tests passed, or were skipped because the code didn't change
-    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

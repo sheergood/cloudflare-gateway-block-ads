@@ -14,11 +14,25 @@ API="${CF_API_BASE:-https://api.cloudflare.com/client/v4}/accounts/${ACCOUNT_ID}
 cf() { curl -sSfL --retry "$MAX_RETRIES" --retry-all-errors -X "$1" "$API$2" \
           -H "Authorization: Bearer ${API_TOKEN}" -H "Content-Type: application/json"; }
 
-lists=$(cf GET /lists)
-rules=$(cf GET /rules)
-policy_ids=$(jq -r --arg P "$PREFIX" '.result // [] | .[] | select(.name == $P) | .id' <<<"$rules")
+# Every page of a listing, as one JSON array
+get_all() {
+    local page=1 all='[]' resp total
+    while :; do
+        resp=$(cf GET "$1?page=$page")
+        all=$(jq -c --argjson prev "$all" '$prev + ([.result // []] | flatten)' <<<"$resp")
+        total=$(jq -r '.result_info.total_pages // 1' <<<"$resp")
+        [ "$page" -ge "$total" ] && break
+        page=$((page + 1))
+        [ "$page" -le 50 ] || { echo "More than 50 pages of $1, stopping"; exit 1; }
+    done
+    echo "$all"
+}
+
+lists=$(get_all /lists)
+rules=$(get_all /rules)
+policy_ids=$(jq -r --arg P "$PREFIX" '.[] | select((.name // "") == $P) | .id' <<<"$rules" | sort -u)
 # Only lists named exactly "Block ads - NNN" (the sync's own); never e.g. "Block ads exceptions"
-list_ids=$(jq -r --arg P "$PREFIX" '.result // [] | .[] | select(.name | test("^" + $P + " - [0-9]+$")) | .id' <<<"$lists")
+list_ids=$(jq -r --arg P "$PREFIX" '.[] | select((.name // "") | test("^" + $P + " - [0-9]+$")) | .id' <<<"$lists" | sort -u)
 
 echo "Policies named '$PREFIX': $(grep -c . <<<"$policy_ids" || true)"
 echo "Lists named '$PREFIX - NNN': $(grep -c . <<<"$list_ids" || true)"
