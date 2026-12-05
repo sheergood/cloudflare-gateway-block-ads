@@ -47,7 +47,8 @@ Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run
 - If you push while a run is in progress, the run rebases its list commit onto yours and retries the push.
 - Every page of API results is read. If the API returns an incomplete listing, the run stops before changing anything.
 - Requests are paced under Cloudflare's 600 per minute limit. If a rate limit is hit anyway, the run waits as long as Cloudflare asks and then continues.
-- Every domain in Cloudflare is compared once a day, not just the counts, so an edit made in the dashboard is repaired within a day. The work is spread over the day: each run compares a quarter of the lists. To compare everything at once, run the workflow with **full check** ticked.
+- Every domain in Cloudflare is compared, not just the counts, so an edit made in the dashboard is repaired. The work is spread out: each run compares one of 6 parts of the lists, in rotation, so every list is compared every 36 hours. To compare everything at once, run the workflow with **full check** ticked.
+- `sync_log.md` keeps one row per run (the last 500, failed runs included): what changed, what was compared, and any repairs with the domain names. After a failed sync only the log is committed, never the domains list.
 - Commits are labelled with what changed, for example `Update domains list: +118 / -2 (63,828)`.
 
 ### Token expiry warnings

@@ -32,6 +32,7 @@ on:
       - 'LICENSE'
       - 'oisd_small_domainswild2.txt'
       - 'block_ads_delete.sh'
+      - 'sync_log.md'
 
 permissions:
   contents: read
@@ -67,6 +68,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A queued run must start from the newest main (with the previous run's list and log),
+          # not from main as it was when it was triggered. A push run keeps the commit it tested.
+          ref: ${{ github.event_name == 'push' && github.sha || github.ref }}
 
       - name: Sync blocklist to Cloudflare
         id: sync
@@ -83,7 +88,10 @@ jobs:
       - name: Commit updated domains list
         timeout-minutes: 10
         # Only from main: commit_list.sh pushes HEAD to main, which from another branch would push that branch too
-        if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+        # Also after a failed sync, so the failure is in sync_log.md (the list is not committed then)
+        if: ${{ !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' && steps.sync.outcome != 'skipped' }}
         env:
           COMMIT_MSG: ${{ steps.sync.outputs.commit_msg }}
+          LOG_MSG: ${{ steps.sync.outputs.log_msg }}
+          SYNC_OK: ${{ steps.sync.outcome == 'success' }}
         run: bash commit_list.sh

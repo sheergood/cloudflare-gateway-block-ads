@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Commit the synced domains list and push it to main.
+# Commit the synced domains list and the sync log, and push them to main.
+# After a failed sync (SYNC_OK=false) only the log is committed: the domains list
+# would claim a state Cloudflare doesn't have.
 # If main moved during the run (for example an allowlist edit was pushed),
 # rebase onto it and retry, instead of failing a run whose Cloudflare sync worked.
 # A GitHub outage (5xx, hang) is retried with a time limit per attempt, so it
@@ -7,16 +9,25 @@
 set -euo pipefail
 
 FILE="oisd_small_domainswild2.txt"
-MSG="${COMMIT_MSG:-Update domains list}"
+LOG="sync_log.md"
 BRANCH="${BRANCH:-main}"
 GIT_TIMEOUT="${GIT_TIMEOUT:-90}"   # seconds per push/fetch attempt
 # Abort a transfer that stalls (under 1 KB/s for 30 s) instead of waiting on it
 export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=30
 
+if [ "${SYNC_OK:-true}" != "true" ]; then
+    git checkout -q -- "$FILE" 2>/dev/null || true
+fi
 git add "$FILE"
+[ -f "$LOG" ] && git add "$LOG"
 if git diff --cached --quiet; then
-    echo "Domains list unchanged in repo"
+    echo "Nothing to commit"
     exit 0
+fi
+if git diff --cached --quiet -- "$FILE"; then
+    MSG="${LOG_MSG:-Sync log}"
+else
+    MSG="${COMMIT_MSG:-Update domains list}"
 fi
 
 git config user.name "github-actions[bot]"
