@@ -154,8 +154,23 @@ swapped = victim["items"][0]
 victim["items"][0] = "swapped-in-dashboard.example"    # same count, different content
 out, w = run("content swapped in dashboard, normal run", src)
 ok("No changes" in out and "swapped-in-dashboard.example" in victim["items"], "quick check misses a same-count swap (expected)")
-out, w = run("daily full check", src, FULL_CHECK="true")
-ok("Daily full check" in out, "daily full check compares every domain")
+n = int(re.search(r"\d+$", victim["name"]).group()) % 4
+out, w = run("part check: a part without the edited list", src, FULL_CHECK="", CHECK_PART=(n + 1) % 4)
+reads = [c for c in STATE["calls"] if c.endswith("/items")]
+ok("compared part" in out and "all match" in out and not w and "swapped-in-dashboard.example" in victim["items"]
+   and 0 < len(reads) <= len(own_lists()) // 4 + 1, f"part check read only {len(reads)} of {len(own_lists())} lists, no writes")
+out, w = run("part check: the part with the edited list", src, FULL_CHECK="", CHECK_PART=n)
+ok("edited outside this sync" in out and "1 unwanted domain." in out, "part check finds the dashboard edit and repairs it")
+check(exp2)
+parts = []
+for part in range(4):
+    run(f"part check {part + 1}/4", src, FULL_CHECK="", CHECK_PART=part)
+    parts += [c for c in STATE["calls"] if c.endswith("/items")]
+ok(len(parts) == len(set(parts)) == len(own_lists()), "the 4 parts together compare every list exactly once")
+victim = own_lists()[7]
+victim["items"][0] = "swapped-again.example"
+out, w = run("full check on request", src, FULL_CHECK="true")
+ok("Full check" in out, "FULL_CHECK=true compares every domain at once")
 check(exp2)
 
 src_dry = src + ["dry-run-only.example"]

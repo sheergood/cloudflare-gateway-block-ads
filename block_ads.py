@@ -16,7 +16,8 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
   domain (google.com, cloudflare.com, github.com, ...): a sign the source is
   broken or tampered with.
 - Only lists named exactly "Block ads - NNN" are managed; anything else is left alone.
-- Once a day (the 00:xx UTC run) every domain is compared, not just counts.
+- Every domain is compared once a day, spread over the day: each run compares
+  a quarter of the lists (CHECK_PARTS), so no single run reads them all.
 - Reads every page of API results; paces requests under Cloudflare's 600/min
   limit and waits out a rate-limit block instead of failing.
 - Auto-repack when lists get fragmented, capacity warnings, job summary,
@@ -25,7 +26,7 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
   Gateway policy uses (oldest first, only as many as needed); if it still
   doesn't fit, upload as many domains as fit (stable selection) and warn.
 
-Env: API_TOKEN, ACCOUNT_ID (required); FORCE, DRY_RUN, HC_PING_URL,
+Env: API_TOKEN, ACCOUNT_ID (required); FORCE, DRY_RUN, FULL_CHECK, CHECK_PARTS, HC_PING_URL,
 GH_TOKEN_EXPIRES, GITHUB_STEP_SUMMARY, GITHUB_OUTPUT (optional).
 Standard library only.
 """
@@ -69,8 +70,16 @@ DENY_FILE = "denylist.txt"
 API_TOKEN = os.environ.get("API_TOKEN", "")
 ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "")
 FORCE = os.environ.get("FORCE", "false").lower() == "true"
-_full = os.environ.get("FULL_CHECK", "").lower()   # "true" / "false" / unset = the 00:xx UTC run
-FULL_CHECK = _full == "true" or (_full != "false" and datetime.datetime.now(datetime.timezone.utc).hour == 0)
+# The full comparison of every domain is spread over the day: each run compares one
+# part of the lists (part = UTC hour * CHECK_PARTS // 24), so with runs every 6 hours
+# every list is compared once a day. FULL_CHECK=true compares everything now;
+# FULL_CHECK=false skips the comparison (counts are still checked).
+CHECK_PARTS = max(1, int(os.environ.get("CHECK_PARTS", "4")))
+_full = os.environ.get("FULL_CHECK", "").lower()
+FULL_CHECK = _full == "true"
+PART_CHECK = _full != "false"
+_part = os.environ.get("CHECK_PART", "").strip()
+CHECK_PART = (int(_part) if _part else datetime.datetime.now(datetime.timezone.utc).hour * CHECK_PARTS // 24) % CHECK_PARTS
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 GH_TOKEN_EXPIRES = os.environ.get("GH_TOKEN_EXPIRES", "").strip()
 HC_URL = os.environ.get("HC_PING_URL", "").strip().rstrip("/")
@@ -451,6 +460,31 @@ def list_number(name):
     return int(m.group(1)) if m else 0
 
 
+def read_list(l):
+    vals = {(i.get("value") or "").lower() for i in cf_get_all(f"/lists/{l['id']}/items?limit={MAX_LIST_SIZE}")
+            if isinstance(i, dict) and i.get("value")}
+    if l.get("count") is not None and len(vals) != int(l["count"]):
+        raise RuntimeError(f"List {l['name']} reports {l['count']} items but API returned {len(vals)}")
+    return vals
+
+
+def part_check(managed, tset):
+    """Compare this run's part of the lists (by list number) with the wanted domains.
+    Returns (contents read, problems found)."""
+    part = [l for l in managed if list_number(l.get("name")) % CHECK_PARTS == CHECK_PART]
+    contents, seen, unwanted, dupes = {}, set(), 0, 0
+    for l in part:
+        vals = read_list(l)
+        contents[l["id"]] = vals
+        unwanted += len(vals - tset)
+        dupes += len(vals & seen)
+        seen |= vals
+    plural = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"
+    problems = [p for p in (unwanted and plural(unwanted, "unwanted domain"),
+                            dupes and plural(dupes, "duplicated domain")) if p]
+    return part, contents, problems
+
+
 def main():
     if not API_TOKEN or not ACCOUNT_ID:
         raise RuntimeError("API_TOKEN or ACCOUNT_ID secret is not set")
@@ -498,23 +532,26 @@ def main():
     managed_count = sum(int(l.get("count") or 0) for l in managed)
     in_sync = (policy is not None and managed_count == len(target)
                and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK)
+    prefetched = {}
     if not file_changed and not FORCE and in_sync and not FULL_CHECK:
-        note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync")
-        return finish(len(managed), len(others), "no changes")
-
-    if not file_changed and not in_sync:
+        if not PART_CHECK:
+            note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync")
+            return finish(len(managed), len(others), "no changes")
+        part, prefetched, problems = part_check(managed, tset)
+        what = f"compared part {CHECK_PART + 1} of {CHECK_PARTS} ({len(part)} lists)"
+        if not problems:
+            note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync; "
+                 f"{what}, all match")
+            return finish(len(managed), len(others), "no changes")
+        note(f"Cloudflare was edited outside this sync: {what} and found {', '.join(problems)}. "
+             "Comparing every list and repairing")
+    elif not file_changed and not in_sync:
         note("Cloudflare drifted from the repo list, repairing")
     elif FULL_CHECK and not file_changed and not FORCE:
-        note("Daily full check: comparing every domain in Cloudflare")
+        note("Full check: comparing every domain in Cloudflare")
 
-    # Current contents of every managed list
-    current = {}
-    for l in managed:
-        vals = {(i.get("value") or "").lower() for i in cf_get_all(f"/lists/{l['id']}/items?limit={MAX_LIST_SIZE}")
-                if isinstance(i, dict) and i.get("value")}
-        if l.get("count") is not None and len(vals) != int(l["count"]):
-            raise RuntimeError(f"List {l['name']} reports {l['count']} items but API returned {len(vals)}")
-        current[l["id"]] = vals
+    # Current contents of every managed list (a list change needs them all to place domains)
+    current = {l["id"]: prefetched[l["id"]] if l["id"] in prefetched else read_list(l) for l in managed}
     order = [l["id"] for l in managed]
     names = {l["id"]: l["name"] for l in managed}
 

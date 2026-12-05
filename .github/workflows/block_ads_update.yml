@@ -2,12 +2,17 @@ name: Block ads update
 
 on:
   schedule:
-    # Backup only: GitHub rarely fires this on forks. The block-ads-cron Worker triggers runs every 2 hours.
-    - cron: '23 */2 * * *'
+    # Daily backup only. The block-ads-cron Worker triggers runs every 6 hours (00:23, 06:23, 12:23,
+    # 18:23 UTC); a schedule as frequent here would duplicate its runs and waste compute.
+    - cron: '47 9 * * *'
   workflow_dispatch:
     inputs:
       force:
         description: 'Force a full resync to Cloudflare even if nothing looks changed'
+        type: boolean
+        default: false
+      full_check:
+        description: 'Compare every domain in Cloudflare now (normally spread over the day)'
         type: boolean
         default: false
       dry_run:
@@ -66,6 +71,7 @@ jobs:
           HC_PING_URL: ${{ secrets.HC_PING_URL }}
           FORCE: ${{ inputs.force || 'false' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          FULL_CHECK: ${{ inputs.full_check && 'true' || '' }}
           GH_TOKEN_EXPIRES: ${{ inputs.gh_token_expires || '' }}
         run: python3 block_ads.py
 

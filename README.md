@@ -3,7 +3,7 @@ A GitHub Actions script to automatically create and update Cloudflare Zero Trust
 
 The script works by periodically downloading the [OISD](https://oisd.nl/) small blocklist, splitting it into smaller chunks, uploading it to Cloudflare as multiple Domains lists, and then creating a policy that blocks all traffic to the domains in the lists.
 
-It runs every 2 hours (triggered by a Cloudflare Worker cron, because GitHub's own schedule is unreliable on forks) and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
+It runs every 6 hours, at 00:23, 06:23, 12:23 and 18:23 UTC (triggered by a Cloudflare Worker cron, because GitHub's own schedule is unreliable on forks) and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
 
 Each run writes a summary (domains added/removed, lists patched, free list slots) to its page in the Actions tab.
 
@@ -47,7 +47,7 @@ Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run
 - If you push while a run is in progress, the run rebases its list commit onto yours and retries the push.
 - Every page of API results is read. If the API returns an incomplete listing, the run stops before changing anything.
 - Requests are paced under Cloudflare's 600 per minute limit. If a rate limit is hit anyway, the run waits as long as Cloudflare asks and then continues.
-- Once a day (the 00:xx UTC run) every domain in Cloudflare is compared, not just the counts, so an edit made in the dashboard is repaired within a day.
+- Every domain in Cloudflare is compared once a day, not just the counts, so an edit made in the dashboard is repaired within a day. The work is spread over the day: each run compares a quarter of the lists. To compare everything at once, run the workflow with **full check** ticked.
 - Commits are labelled with what changed, for example `Update domains list: +118 / -2 (63,828)`.
 
 ### Token expiry warnings
@@ -55,7 +55,7 @@ Each run checks when the Cloudflare `API_TOKEN` expires. The `block-ads-cron` Wo
 
 ### Get alerted if syncing stops (recommended)
 GitHub does not notify you when scheduled runs silently stop. To catch that:
-1. Create a free check at [healthchecks.io](https://healthchecks.io) with period **2 hours** and grace **4 hours**, and add your email or Telegram as an integration.
+1. Create a free check at [healthchecks.io](https://healthchecks.io) with period **6 hours** and grace **6 hours**, and add your email or Telegram as an integration.
 2. Add its ping URL as a repository secret named `HC_PING_URL`.
 
 Every successful run pings it, failures ping `/fail`, and if no ping arrives in time you get an alert. If the secret isn't set, the ping is skipped.
