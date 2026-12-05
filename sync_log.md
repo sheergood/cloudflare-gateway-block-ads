@@ -1,0 +1,7 @@
+# Sync log
+
+One row per sync run, newest first (the last 500). Written by `block_ads.py`. The domain-by-domain history of the blocklist is the git history of `oisd_small_domainswild2.txt`.
+
+| Time (UTC) | Run | Trigger | Result | Domains | vs last sync | Cloudflare changes | Comparison | Repairs and notes |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-05 09:24 | [47503864159](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/47503864159) | code push | ✅ no changes | 64,259 | +0 / −0 | none | part 4/6: 11 lists, all match | – |
