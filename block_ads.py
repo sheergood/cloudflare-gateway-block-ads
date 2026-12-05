@@ -16,8 +16,11 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
   domain (google.com, cloudflare.com, github.com, ...): a sign the source is
   broken or tampered with.
 - Only lists named exactly "Block ads - NNN" are managed; anything else is left alone.
-- Every domain is compared once a day, spread over the day: each run compares
-  a quarter of the lists (CHECK_PARTS), so no single run reads them all.
+- Every domain is compared regularly, spread over the runs: each run compares
+  one of CHECK_PARTS (6) parts of the lists, in rotation, so no single run reads
+  them all. With runs every 6 hours, every list is compared every 36 hours.
+- sync_log.md: one row per run (failed runs too) with what changed, what was
+  compared and anything repaired. The workflow commits it.
 - Reads every page of API results; paces requests under Cloudflare's 600/min
   limit and waits out a rate-limit block instead of failing.
 - Auto-repack when lists get fragmented, capacity warnings, job summary,
@@ -70,16 +73,20 @@ DENY_FILE = "denylist.txt"
 API_TOKEN = os.environ.get("API_TOKEN", "")
 ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "")
 FORCE = os.environ.get("FORCE", "false").lower() == "true"
-# The full comparison of every domain is spread over the day: each run compares one
-# part of the lists (part = UTC hour * CHECK_PARTS // 24), so with runs every 6 hours
-# every list is compared once a day. FULL_CHECK=true compares everything now;
+# The full comparison of every domain is spread over the runs: each run compares one
+# part of the lists. The part rotates with each RUN_HOURS time slot (00-06, 06-12, ...
+# UTC), so every part gets its turn: with 6 parts and runs every 6 hours, every list
+# is compared every 36 hours. FULL_CHECK=true compares everything now;
 # FULL_CHECK=false skips the comparison (counts are still checked).
-CHECK_PARTS = max(1, int(os.environ.get("CHECK_PARTS", "4")))
+CHECK_PARTS = max(1, int(os.environ.get("CHECK_PARTS", "6")))
+RUN_HOURS = 6
 _full = os.environ.get("FULL_CHECK", "").lower()
 FULL_CHECK = _full == "true"
 PART_CHECK = _full != "false"
 _part = os.environ.get("CHECK_PART", "").strip()
-CHECK_PART = (int(_part) if _part else datetime.datetime.now(datetime.timezone.utc).hour * CHECK_PARTS // 24) % CHECK_PARTS
+CHECK_PART = (int(_part) if _part else int(time.time() // (RUN_HOURS * 3600))) % CHECK_PARTS
+LOG_FILE = "sync_log.md"
+LOG_ROWS = int(os.environ.get("LOG_ROWS", "500"))  # newest rows kept: about 4 months at 4 runs a day
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 GH_TOKEN_EXPIRES = os.environ.get("GH_TOKEN_EXPIRES", "").strip()
 HC_URL = os.environ.get("HC_PING_URL", "").strip().rstrip("/")
@@ -92,6 +99,7 @@ DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)
 
 summary = []
 alerts = []                     # reasons to fail the healthcheck even though the sync worked
+rec = {}                        # this run's row in sync_log.md
 
 
 # ----------------------------------------------------------------- output ---
@@ -117,6 +125,46 @@ def write_summary(status):
         if DRY_RUN:
             f.write("**Dry run: nothing in Cloudflare was changed.**\n\n")
         f.writelines(f"- {line}\n" for line in summary)
+
+
+def short(items, n=5):
+    items = sorted(items)
+    return ", ".join(items[:n]) + (f" and {len(items) - n} more" if len(items) > n else "")
+
+
+def write_log(result):
+    """Add this run's row to sync_log.md (newest first). Never fails the run."""
+    if DRY_RUN:
+        return
+    try:
+        cell = lambda x: str(x if x not in (None, "") else "–").replace("|", "\\|").replace("\n", " ")
+        run_id = os.environ.get("GITHUB_RUN_ID")
+        run = (f"[{run_id}]({os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+               f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{run_id})") if run_id else "local"
+        event = os.environ.get("GITHUB_EVENT_NAME", "")
+        trigger = {"schedule": "GitHub schedule", "push": "code push"}.get(
+            event, ("Worker" if GH_TOKEN_EXPIRES else "manual") if event == "workflow_dispatch" else "local")
+        trigger += "".join(f", {f}" for f, on in (("force", FORCE), ("full check", FULL_CHECK)) if on)
+        notes = rec.get("repairs", []) + [l.removeprefix("⚠️ ") for l in summary if l.startswith("⚠️")]
+        row = "| " + " | ".join(cell(x) for x in (
+            datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M"), run, trigger, result,
+            rec.get("domains"), rec.get("vs_repo"), rec.get("cloudflare"), rec.get("comparison"),
+            "; ".join(notes)[:600])) + " |"
+        try:
+            with open(LOG_FILE) as f:
+                rows = [l.rstrip("\n") for l in f if l.startswith("| 2")]
+        except FileNotFoundError:
+            rows = []
+        with open(LOG_FILE, "w") as f:
+            f.write("# Sync log\n\nOne row per sync run, newest first (the last "
+                    f"{LOG_ROWS}). Written by `block_ads.py`. The domain-by-domain history of the "
+                    f"blocklist is the git history of `{LIST_FILE}`.\n\n"
+                    "| Time (UTC) | Run | Trigger | Result | Domains | vs last sync | Cloudflare changes "
+                    "| Comparison | Repairs and notes |\n|---|---|---|---|---|---|---|---|---|\n")
+            f.write("\n".join([row] + rows[:LOG_ROWS - 1]) + "\n")
+        set_output("log_msg", f"Sync log: {result.lstrip('✅❌ ')}"[:120])
+    except Exception as e:
+        log(f"Could not write {LOG_FILE}: {e}")
 
 
 def set_output(key, value):
@@ -527,6 +575,8 @@ def main():
              f"({len(desired) - len(target):,} skipped). Raise MAX_LISTS or free lists used by other policies.")
         needed = capacity
     tset = set(target)
+    rec["domains"] = f"{len(target):,}" + (f" of {len(desired):,}" if len(target) != len(desired) else "")
+    rec["vs_repo"] = f"+{added_vs_repo} / −{removed_vs_repo}"
 
     managed_ids = {l["id"] for l in managed}
     managed_count = sum(int(l.get("count") or 0) for l in managed)
@@ -534,24 +584,43 @@ def main():
                and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK)
     prefetched = {}
     if not file_changed and not FORCE and in_sync and not FULL_CHECK:
+        rec["cloudflare"] = "none"
         if not PART_CHECK:
+            rec["comparison"] = "counts only"
             note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync")
             return finish(len(managed), len(others), "no changes")
         part, prefetched, problems = part_check(managed, tset)
         what = f"compared part {CHECK_PART + 1} of {CHECK_PARTS} ({len(part)} lists)"
         if not problems:
+            rec["comparison"] = f"part {CHECK_PART + 1}/{CHECK_PARTS}: {len(part)} lists, all match"
             note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync; "
                  f"{what}, all match")
             return finish(len(managed), len(others), "no changes")
+        rec["comparison"] = (f"part {CHECK_PART + 1}/{CHECK_PARTS}: {len(part)} lists, found "
+                             f"{', '.join(problems)}, so compared all {len(managed)}")
         note(f"Cloudflare was edited outside this sync: {what} and found {', '.join(problems)}. "
              "Comparing every list and repairing")
     elif not file_changed and not in_sync:
+        rec["comparison"] = f"all {len(managed)} lists (counts didn't match: drift)"
         note("Cloudflare drifted from the repo list, repairing")
     elif FULL_CHECK and not file_changed and not FORCE:
+        rec["comparison"] = f"all {len(managed)} lists (full check)"
         note("Full check: comparing every domain in Cloudflare")
+    else:
+        rec["comparison"] = f"all {len(managed)} lists (" + ("force" if FORCE else "OISD changes to place") + ")"
 
     # Current contents of every managed list (a list change needs them all to place domains)
     current = {l["id"]: prefetched[l["id"]] if l["id"] in prefetched else read_list(l) for l in managed}
+    # What Cloudflare held that the repo didn't expect: edits made outside this sync
+    held = set().union(*current.values())
+    old_set = set(old)
+    missing = (tset - held) - (tset - old_set)
+    unwanted = (held - tset) - (old_set - tset)
+    dupes = sum(len(v) for v in current.values()) - len(held)
+    rec["repairs"] = [t for t in (
+        missing and f"re-added {len(missing)} missing: {short(missing)}",
+        unwanted and f"removed {len(unwanted)} unwanted: {short(unwanted)}",
+        dupes and f"removed {dupes} duplicates") if t]
     order = [l["id"] for l in managed]
     names = {l["id"]: l["name"] for l in managed}
 
@@ -627,6 +696,9 @@ def main():
     total_add = sum(len(v) for v in append.values()) + sum(len(c) for c in new_chunks)
     total_rm = sum(len(v) for v in remove.values())
     would = "would be " if DRY_RUN else ""
+    rec["cloudflare"] = (f"{mode}: {patched} lists patched, {len(new_ids)} created, {len(drop)} deleted; "
+                         f"+{total_add:,} / −{total_rm:,} entries" + ("" if policy_note == "policy unchanged" else f"; {policy_note}")
+                         ) if patched or new_ids or drop or policy_note != "policy unchanged" else "none"
     note(f"Domains: {len(target):,} uploaded of {len(desired):,} (+{added_vs_repo} / −{removed_vs_repo} vs last sync)")
     note(f"Cloudflare ({mode}): {patched} lists {would}patched, {len(new_ids)} {would}created, {len(drop)} {would}deleted, "
          f"{total_add} entries {would}added, {total_rm} {would}removed, {policy_note}")
@@ -643,6 +715,7 @@ def finish(own, others, status):
     if total >= WARN_LISTS:
         warn(f"Using {total} of {MAX_LISTS} Gateway lists, close to the limit")
     write_summary(("🧪 " if DRY_RUN else "✅ ") + status)
+    write_log("✅ " + status + (", verified" if status == "synced" else ""))
     if alerts:
         healthcheck("/fail", "Sync OK but needs attention: " + "; ".join(alerts) + "\n\n" + "\n".join(summary))
     else:
@@ -656,5 +729,6 @@ if __name__ == "__main__":
         print(f"::error::{e}", flush=True)
         summary.append(f"❌ {e}")
         write_summary("❌ failed")
+        write_log(f"❌ failed: {e}"[:300])
         healthcheck("/fail", "\n".join(summary))
         sys.exit(1)

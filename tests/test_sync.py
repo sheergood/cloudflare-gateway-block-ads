@@ -49,6 +49,13 @@ def run(name, source, expect_ok=True, **env):
     return out, writes
 
 
+def log_rows():
+    try:
+        return [l for l in open(f"{WORK}/sync_log.md") if l.startswith("| 2")]
+    except FileNotFoundError:
+        return []
+
+
 def own_lists():
     return [l for l in L.values() if re.fullmatch(r"Block ads - \d+", l["name"])]
 
@@ -154,19 +161,26 @@ swapped = victim["items"][0]
 victim["items"][0] = "swapped-in-dashboard.example"    # same count, different content
 out, w = run("content swapped in dashboard, normal run", src)
 ok("No changes" in out and "swapped-in-dashboard.example" in victim["items"], "quick check misses a same-count swap (expected)")
-n = int(re.search(r"\d+$", victim["name"]).group()) % 4
-out, w = run("part check: a part without the edited list", src, FULL_CHECK="", CHECK_PART=(n + 1) % 4)
+n = int(re.search(r"\d+$", victim["name"]).group()) % 6
+out, w = run("part check: a part without the edited list", src, FULL_CHECK="", CHECK_PART=(n + 1) % 6)
 reads = [c for c in STATE["calls"] if c.endswith("/items")]
 ok("compared part" in out and "all match" in out and not w and "swapped-in-dashboard.example" in victim["items"]
-   and 0 < len(reads) <= len(own_lists()) // 4 + 1, f"part check read only {len(reads)} of {len(own_lists())} lists, no writes")
+   and 0 < len(reads) <= len(own_lists()) // 6 + 1, f"part check read only {len(reads)} of {len(own_lists())} lists, no writes")
+row = log_rows()[0]
+ok("✅ no changes" in row and f"part {(n + 1) % 6 + 1}/6: " in row and "all match" in row and "| local |" in row,
+   "sync log: clean part check recorded")
 out, w = run("part check: the part with the edited list", src, FULL_CHECK="", CHECK_PART=n)
 ok("edited outside this sync" in out and "1 unwanted domain." in out, "part check finds the dashboard edit and repairs it")
+row = log_rows()[0]
+ok("removed 1 unwanted: swapped-in-dashboard.example" in row and f"re-added 1 missing: {swapped}" in row
+   and "found 1 unwanted domain, so compared all" in row and "✅ synced, verified" in row,
+   "sync log: the repair is recorded with the domain names")
 check(exp2)
 parts = []
-for part in range(4):
-    run(f"part check {part + 1}/4", src, FULL_CHECK="", CHECK_PART=part)
+for part in range(6):
+    run(f"part check {part + 1}/6", src, FULL_CHECK="", CHECK_PART=part)
     parts += [c for c in STATE["calls"] if c.endswith("/items")]
-ok(len(parts) == len(set(parts)) == len(own_lists()), "the 4 parts together compare every list exactly once")
+ok(len(parts) == len(set(parts)) == len(own_lists()), "the 6 parts together compare every list exactly once")
 victim = own_lists()[7]
 victim["items"][0] = "swapped-again.example"
 out, w = run("full check on request", src, FULL_CHECK="true")
@@ -175,7 +189,9 @@ check(exp2)
 
 src_dry = src + ["dry-run-only.example"]
 before = {k: list(v["items"]) for k, v in L.items()}
+rows_before = len(log_rows())
 out, w = run("dry run with a pending change", src_dry, DRY_RUN="true")
+ok(len(log_rows()) == rows_before, "sync log: dry runs add no row")
 ok(not w, "dry run made zero writes")
 ok({k: v["items"] for k, v in L.items()} == before, "Cloudflare unchanged after dry run")
 ok("would be" in out and "Dry run" in out and not STATE["hc"], "dry run reports the plan and skips healthchecks")
@@ -196,6 +212,10 @@ check(exp4)
 ok("repack" in out, "fragmented lists repacked")
 
 out, w = run("truncated download refused", src4[:500], expect_ok=False)
+ok("❌ failed: Download looks broken" in log_rows()[0], "sync log: failed runs are recorded too")
+rows_before = len(log_rows())
+run("sync log keeps only the newest rows", src4, LOG_ROWS="5")
+ok(rows_before > 5 and len(log_rows()) == 5 and "✅" in log_rows()[0], "sync log trimmed to the newest LOG_ROWS rows")
 check(exp4)
 
 out, w = run("tripwire: source blocks googleapis.com", src4 + ["googleapis.com"], expect_ok=False)
@@ -278,6 +298,52 @@ ok(p.returncode == 0 and log[:2] == ["Update domains list: +1 / -0 (2)", "concur
 p, log = race(conflict=True)
 ok(p.returncode == 1 and "Could not rebase" in p.stdout and log[0] == "concurrent edit",
    "push race with a conflicting list edit fails cleanly without clobbering main")
+
+# commit_list.sh: the sync log
+HEADER = "# Sync log\n\n| Time (UTC) | Run |\n|---|---|\n"
+
+
+def log_repo():
+    root = tempfile.mkdtemp(prefix="block-ads-git-")
+    git(root, "init", "-q", "--bare", "origin.git")
+    git(root, "clone", "-q", "origin.git", "seed")
+    seed = f"{root}/seed"
+    git(seed, "config", "user.email", "t@t"); git(seed, "config", "user.name", "t")
+    for f, text in (("oisd_small_domainswild2.txt", "a.example\n"), (".gitattributes", open(os.path.join(HERE, "..", ".gitattributes")).read()),
+                    ("sync_log.md", HEADER + "| 2026-01-01 00:23 | old |\n")):
+        open(f"{seed}/{f}", "w").write(text)
+    git(seed, "add", "-A"); git(seed, "commit", "-q", "-m", "init"); git(seed, "push", "-q", "origin", "HEAD:main")
+    git(root, "clone", "-q", "--depth=1", f"file://{root}/origin.git", "runner")
+    return root, seed, f"{root}/runner"
+
+
+def commit_list(runner, root, **env):
+    return subprocess.run(["bash", os.path.join(HERE, "..", "commit_list.sh")], cwd=runner, capture_output=True, text=True,
+                          env={"PATH": os.environ.get("PATH", ""), "HOME": root, "RETRY_DELAY": "0", **env})
+
+
+def show(root, what):
+    return git(root, "--git-dir=origin.git", *what).stdout
+
+
+root, seed, runner = log_repo()
+open(f"{runner}/oisd_small_domainswild2.txt", "w").write("a.example\nb.example\n")     # written before the sync failed
+open(f"{runner}/sync_log.md", "w").write(HEADER + "| 2026-01-02 00:23 | failed |\n| 2026-01-01 00:23 | old |\n")
+p = commit_list(runner, root, SYNC_OK="false", COMMIT_MSG="Update domains list: +1 / -0 (2)", LOG_MSG="Sync log: failed: boom")
+ok(p.returncode == 0 and show(root, ("log", "-1", "--format=%s", "main")).strip() == "Sync log: failed: boom"
+   and show(root, ("show", "main:oisd_small_domainswild2.txt")) == "a.example\n" and "failed" in show(root, ("show", "main:sync_log.md")),
+   "failed sync: only the log is committed, never the unsynced domains list")
+
+root, seed, runner = log_repo()
+open(f"{runner}/oisd_small_domainswild2.txt", "w").write("a.example\nb.example\n")
+open(f"{runner}/sync_log.md", "w").write(HEADER + "| 2026-01-02 06:23 | mine |\n| 2026-01-01 00:23 | old |\n")
+open(f"{seed}/sync_log.md", "w").write(HEADER + "| 2026-01-02 00:23 | theirs |\n| 2026-01-01 00:23 | old |\n")   # another run's row
+git(seed, "commit", "-q", "-am", "Sync log: no changes"); git(seed, "push", "-q", "origin", "HEAD:main")
+p = commit_list(runner, root, SYNC_OK="true", COMMIT_MSG="Update domains list: +1 / -0 (2)", LOG_MSG="Sync log: synced")
+merged = show(root, ("show", "main:sync_log.md"))
+ok(p.returncode == 0 and "| mine |" in merged and "| theirs |" in merged and merged.count("| old |") == 1
+   and show(root, ("log", "-1", "--format=%s", "main")).strip() == "Update domains list: +1 / -0 (2)",
+   "two runs' log rows both kept when their pushes race (union merge), list committed with its message")
 
 # commit_list.sh: GitHub unreachable -> retried as a network error (no rebase), fails cleanly
 root = tempfile.mkdtemp(prefix="block-ads-git-")
