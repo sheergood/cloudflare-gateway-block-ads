@@ -376,7 +376,9 @@ def suffixes(domain, include_self=True):
 
 
 def build_desired():
-    raw = http("GET", SOURCE_URL).decode(errors="replace")
+    # no-cache: OISD allows caching for an hour; a run the Worker started because the list
+    # changed must not get the previous version from a cache along the way
+    raw = http("GET", SOURCE_URL, headers={"Cache-Control": "no-cache", "Pragma": "no-cache"}).decode(errors="replace")
     source = {l.strip().lower() for l in raw.splitlines()
               if l.strip() and not l.lstrip().startswith(("#", "!"))}
     # The critical domains, every parent, and the bare TLD ("com" would block all of .com)

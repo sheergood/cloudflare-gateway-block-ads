@@ -47,7 +47,7 @@ permissions:
 concurrency:
   # PR test runs get their own group: a queued PR run must never cancel a queued sync
   group: block-ads-update${{ github.event_name == 'pull_request' && format('-pr-{0}', github.ref) || '' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # never cancels a sync
 
 jobs:
   test:
