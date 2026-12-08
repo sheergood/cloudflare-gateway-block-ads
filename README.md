@@ -3,7 +3,7 @@ A GitHub Actions script to automatically create and update Cloudflare Zero Trust
 
 The script works by periodically downloading the [OISD](https://oisd.nl/) small blocklist, splitting it into smaller chunks, uploading it to Cloudflare as multiple Domains lists, and then creating a policy that blocks all traffic to the domains in the lists.
 
-It runs every 6 hours, at 00:23, 06:23, 12:23 and 18:23 UTC (triggered by a Cloudflare Worker cron; the workflow has no GitHub `schedule:` because GitHub disables scheduled workflows on forks) and only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
+A Cloudflare Worker ([`worker/block-ads-cron.js`](worker/block-ads-cron.js)) checks OISD every hour and starts a run when the list changed, so updates reach Cloudflare within about an hour; when OISD is quiet it still starts one every 6 hours. (The workflow has no GitHub `schedule:` because GitHub disables scheduled workflows on forks.) Each run only patches the lists whose contents actually changed, usually a handful of API calls. If the Cloudflare side drifts (for example a list is deleted in the dashboard), the next run repairs it automatically.
 
 Each run writes a summary (domains added/removed, lists patched, free list slots) to its page in the Actions tab.
 
@@ -57,7 +57,7 @@ Each run checks when the Cloudflare `API_TOKEN` expires. The `block-ads-cron` Wo
 
 ### Get alerted if syncing stops (recommended)
 GitHub does not notify you when scheduled runs silently stop. To catch that:
-1. Create a free check at [healthchecks.io](https://healthchecks.io) with period **6 hours** and grace **6 hours**, and add your email or Telegram as an integration.
+1. Create a free check at [healthchecks.io](https://healthchecks.io) with period **6 hours** and grace **1 hour**, and add your email or Telegram as an integration.
 2. Add its ping URL as a repository secret named `HC_PING_URL`.
 
 Every successful run pings it, failures ping `/fail`, and if no ping arrives in time you get an alert. If the secret isn't set, the ping is skipped.

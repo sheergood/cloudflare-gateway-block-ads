@@ -1,7 +1,8 @@
 name: Block ads update
 
-# Runs are triggered by the block-ads-cron Cloudflare Worker every 6 hours (00:23, 06:23, 12:23,
-# 18:23 UTC). No `schedule:` here on purpose: GitHub disables scheduled workflows on forks
+# Runs are triggered by the block-ads-cron Cloudflare Worker (worker/block-ads-cron.js): it checks
+# OISD every hour and starts a run when the list changed, and at least every 6 hours.
+# No `schedule:` here on purpose: GitHub disables scheduled workflows on forks
 # (and after 60 days without activity); healthchecks.io alerts if runs stop.
 on:
   workflow_dispatch:
@@ -20,6 +21,11 @@ on:
         default: false
       gh_token_expires:
         description: 'Set by the Worker: expiry of its GitHub token (leave empty)'
+        type: string
+        required: false
+        default: ''
+      reason:
+        description: 'Set by the Worker: why it started this run (leave empty)'
         type: string
         required: false
         default: ''
@@ -85,6 +91,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FULL_CHECK: ${{ inputs.full_check && 'true' || '' }}
           GH_TOKEN_EXPIRES: ${{ inputs.gh_token_expires || '' }}
+          TRIGGER_REASON: ${{ inputs.reason || '' }}
         run: python3 block_ads.py
 
       - name: Commit updated domains list

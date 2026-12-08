@@ -280,6 +280,9 @@ ok("Cloudflare API token expires in 4 days" in out or "Cloudflare API token expi
 ok("GitHub token in the block-ads-cron Worker expires in" in out, "GitHub token expiry warned")
 ok(STATE["hc"][-1] == "/fail", "token within 7 days fails the healthcheck so you get an alert")
 STATE["token_expires"] = None
+out, w = run("started by the Worker because OISD changed", src4, GITHUB_EVENT_NAME="workflow_dispatch",
+             TRIGGER_REASON="OISD changed", GH_TOKEN_EXPIRES="2030-01-01 00:00:00 UTC")
+ok("| Worker (OISD changed) |" in log_rows()[0], "sync log shows why the Worker started the run")
 
 # Account full of unused lists: delete only what's needed, never one a policy uses
 for n in range(200):

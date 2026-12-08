@@ -90,6 +90,7 @@ LOG_FILE = "sync_log.md"
 LOG_ROWS = int(os.environ.get("LOG_ROWS", "500"))  # newest rows kept: about 4 months at 4 runs a day
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 GH_TOKEN_EXPIRES = os.environ.get("GH_TOKEN_EXPIRES", "").strip()
+TRIGGER_REASON = " ".join(os.environ.get("TRIGGER_REASON", "").split())[:60]  # from the Worker: why it started the run
 HC_URL = os.environ.get("HC_PING_URL", "").strip().rstrip("/")
 API_BASE = os.environ.get("CF_API_BASE", "https://api.cloudflare.com/client/v4")
 SUMMARY_FILE = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -144,7 +145,8 @@ def write_log(result):
                f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{run_id})") if run_id else "local"
         event = os.environ.get("GITHUB_EVENT_NAME", "")
         trigger = {"schedule": "GitHub schedule", "push": "push to main"}.get(
-            event, ("Worker" if GH_TOKEN_EXPIRES else "manual") if event == "workflow_dispatch" else "local")
+            event, ("Worker" if GH_TOKEN_EXPIRES or TRIGGER_REASON else "manual") if event == "workflow_dispatch" else "local")
+        trigger += f" ({TRIGGER_REASON})" if TRIGGER_REASON else ""
         trigger += "".join(f", {f}" for f, on in (("force", FORCE), ("full check", FULL_CHECK)) if on)
         notes = rec.get("repairs", []) + [l.removeprefix("⚠️ ") for l in summary if l.startswith("⚠️")]
         row = "| " + " | ".join(cell(x) for x in (
