@@ -19,7 +19,8 @@ get_all() {
     local page=1 all='[]' resp total
     while :; do
         resp=$(cf GET "$1?page=$page")
-        all=$(jq -c --argjson prev "$all" '$prev + ([.result // []] | flatten)' <<<"$resp")
+        # via stdin, not --argjson: one command-line argument is limited to 128 KiB on Linux
+        all=$(printf '%s\n%s\n' "$all" "$resp" | jq -cs '.[0] + ([.[1].result // []] | flatten)')
         total=$(jq -r '.result_info.total_pages // 1' <<<"$resp")
         [ "$page" -ge "$total" ] && break
         page=$((page + 1))

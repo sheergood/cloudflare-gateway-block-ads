@@ -11,18 +11,23 @@
 // 304; when the server sends the whole list anyway, its SHA-256 decides whether it changed.
 // Nothing is recorded until GitHub accepts the dispatch, so a failure is retried next hour.
 //
+// If GitHub refuses because the workflow was disabled, the Worker re-enables it and retries.
+// (That can't undo Actions being disabled for the whole repository; only you can.)
+//
 // Bindings: GH_TOKEN (secret: fine-grained token, Actions read and write on the repo),
-//           STATE (KV namespace: the last OISD version seen and when the last sync started).
+//           STATE (KV namespace: the last OISD version seen and when the last sync started),
+//           GH_REPO (optional text: owner/repo, for a fork with another name),
+//           HC_PING_URL (optional secret: healthchecks.io ping URL; a failed trigger pings /fail).
 // Deployed by hand (Cloudflare API or dashboard); this file is the source of truth.
 
-const REPO = "sheergood/cloudflare-gateway-block-ads";
+const DEFAULT_REPO = "sheergood/cloudflare-gateway-block-ads";
 const WORKFLOW = "block_ads_update.yml";
 const SOURCE = "https://small.oisd.nl/domainswild2";
 const HEARTBEAT_MS = 5.5 * 3600 * 1000; // hourly cron: a sync at least every 6 hours
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(run(env));
+    await run(env); // awaited: a failure marks the cron run as failed, and the 30 s retry isn't cut short
   },
   async fetch() {
     return new Response("Not found", { status: 404 });
@@ -49,12 +54,21 @@ async function run(env) {
     }
     return;
   }
-  await dispatch(env, reason); // throws on failure: nothing recorded, so the next hour retries
+  try {
+    await dispatch(env, reason); // throws on failure: nothing recorded, so the next hour retries
+  } catch (err) {
+    if (env.HC_PING_URL) {
+      await fetch(env.HC_PING_URL.replace(/\/$/, "") + "/fail", { method: "POST", body: `block-ads-cron: ${err.message}` })
+        .catch(() => {});
+    }
+    throw err;
+  }
   await env.STATE.put("state", JSON.stringify({ ...state, ...(source.seen || {}), lastSync: now, lastReason: reason }));
 }
 
 async function checkSource(state) {
-  const headers = { "User-Agent": "block-ads-cron (github.com/" + REPO + ")" };
+  // no-cache: OISD allows caching for an hour; revalidate so a new version is seen at once
+  const headers = { "User-Agent": "block-ads-cron", "Cache-Control": "no-cache" };
   if (state.etag) headers["If-None-Match"] = state.etag;
   if (state.lastModified) headers["If-Modified-Since"] = state.lastModified;
   const r = await fetch(SOURCE, { headers });
@@ -68,7 +82,7 @@ async function checkSource(state) {
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 const gh = (env, path, init = {}) =>
-  fetch(`https://api.github.com/repos/${REPO}${path}`, {
+  fetch(`https://api.github.com/repos/${env.GH_REPO || DEFAULT_REPO}${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${env.GH_TOKEN}`,
@@ -103,12 +117,20 @@ async function dispatchOnce(env, reason) {
   const expires = probe.headers.get("github-authentication-token-expiration") || "";
   const inputs = { reason, ...(expires ? { gh_token_expires: expires } : {}) };
 
+  const post = () => gh(env, `/actions/workflows/${WORKFLOW}/dispatches`, {
+    method: "POST",
+    body: JSON.stringify({ ref: "main", inputs }),
+  });
   let res;
   try {
-    res = await gh(env, `/actions/workflows/${WORKFLOW}/dispatches`, {
-      method: "POST",
-      body: JSON.stringify({ ref: "main", inputs }),
-    });
+    res = await post();
+    if (res.status === 422) {
+      // The workflow was disabled (by hand, or by GitHub): enable it and try once more
+      const body = await res.text();
+      const enable = await gh(env, `/actions/workflows/${WORKFLOW}/enable`, { method: "PUT" });
+      console.log(`Dispatch refused (422 ${body.slice(0, 120)}); re-enabling the workflow: ${enable.status}`);
+      res = enable.status === 204 ? await post() : new Response(body, { status: 422 });
+    }
   } catch (e) {
     throw Object.assign(new Error(`Dispatch unreachable: ${e.message}`), { retryable: true });
   }

@@ -25,6 +25,17 @@ Next you must input the Cloudflare API token into your GitHub fork as a secret. 
 
 Finally, you should ensure the GitHub actions are enabled for your fork. You can do this by going to the "Settings" tab of your fork, then under the "Actions" dropdown in the sidebar, click "General". Ensure the all actions and reusable workflows are permitted, and that workflow has read and write permissions.
 
+### Trigger (Cloudflare Worker)
+GitHub's own schedule is unreliable on forks, so runs are started by a small Cloudflare Worker, [`worker/block-ads-cron.js`](worker/block-ads-cron.js). It checks OISD every hour and starts a run when the list changed, and at least every 6 hours.
+1. Create a fine-grained GitHub token at github.com/settings/personal-access-tokens: access to this repository only, permission **Actions: Read and write**.
+2. In Cloudflare: **Workers & Pages → Create → Worker**, name it `block-ads-cron`, and replace its code with `worker/block-ads-cron.js`.
+3. **Storage & Databases → KV → Create** a namespace (for example `block-ads-cron-state`). In the Worker's **Settings → Bindings**, add it as a KV binding named `STATE`.
+4. In the Worker's **Settings → Variables and Secrets**, add:
+   - `GH_TOKEN` (secret): the token from step 1
+   - `GH_REPO` (text, optional): `your-name/your-fork`, if it isn't `sheergood/cloudflare-gateway-block-ads`
+   - `HC_PING_URL` (secret, optional): your healthchecks.io ping URL, so a failed trigger alerts you at once
+5. In **Settings → Trigger events**, add a cron trigger: `23 * * * *`.
+
 ## Usage
 
 ### Force a resync
@@ -57,7 +68,7 @@ Each run checks when the Cloudflare `API_TOKEN` expires. The `block-ads-cron` Wo
 
 ### Get alerted if syncing stops (recommended)
 GitHub does not notify you when scheduled runs silently stop. To catch that:
-1. Create a free check at [healthchecks.io](https://healthchecks.io) with period **6 hours** and grace **1 hour**, and add your email or Telegram as an integration.
+1. Create a free check at [healthchecks.io](https://healthchecks.io) with period **6 hours** and grace **2 hours** (room for the Worker's retry an hour later), and add your email or Telegram as an integration.
 2. Add its ping URL as a repository secret named `HC_PING_URL`.
 
 Every successful run pings it, failures ping `/fail`, and if no ping arrives in time you get an alert. If the secret isn't set, the ping is skipped.
