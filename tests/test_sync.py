@@ -26,6 +26,7 @@ BASE_ENV = {
     "GITHUB_STEP_SUMMARY": f"{WORK}/summary.md", "GITHUB_OUTPUT": f"{WORK}/output.txt",
 }
 L, R = STATE["lists"], STATE["rules"]
+LIMIT = int(re.search(r'"MAX_LISTS", "(\d+)"', open(SCRIPT).read()).group(1))   # the script's list cap
 random.seed(7)
 passed = 0
 
@@ -70,9 +71,18 @@ def check(expected, label=""):
     pol = [r for r in R.values() if r["name"] == "Block ads"]
     assert len(pol) == 1, "expected exactly one Block ads policy"
     refs = set(re.findall(r"\$([0-9a-f-]{36})", pol[0]["traffic"]))
-    assert refs == {l["id"] for l in own}, "policy refs mismatch"
+    allow = allow_list()
+    assert refs == {l["id"] for l in own} | ({allow["id"]} if allow else set()), "policy refs mismatch"
+    assert pol[0]["traffic"].startswith(f"not(any(dns.domains[*] in ${allow['id']})) and (") if allow \
+        else "not(" not in pol[0]["traffic"], "exception list not excluded as expected"
     passed += 1
     print(f"   ✔ {len(items):,} domains in {len(own)} lists, policy references all {len(refs)}")
+
+
+def allow_list():
+    found = [l for l in L.values() if l["name"] == "Block ads - Allow"]
+    assert len(found) <= 1, "more than one exception list"
+    return found[0] if found else None
 
 
 def ok(cond, msg):
@@ -141,7 +151,23 @@ write_file("allowlist.txt", "# allow\nnew1.ads.example\nhttps://track5.example/p
 exp = [d for d in src if d != "new1.ads.example" and not (d == "track5.example" or d.endswith(".track5.example"))]
 out, w = run("allowlist (URL cleaned, subdomains, parent warning, invalid line)", src)
 check(exp)
-ok("stays blocked because its parent 'track7.example'" in out, "warns when a parent domain keeps a subdomain blocked")
+ok(allow_list() and allow_list()["items"] == ["sub.track7.example"] and "excepted via 'Block ads - Allow'" in out,
+   "allowlisted subdomain of a blocked domain goes into the exception list, which the policy excludes")
+out, w = run("exception list already in place", src)
+ok(not w and "No changes" in out, "no-change run with an exception list makes no writes")
+write_file("allowlist.txt", open(f"{WORK}/allowlist.txt").read() + "cdn.track9.example\n")
+out, w = run("only an exception added (blocklist unchanged)", src, FULL_CHECK="")
+ok(sorted(allow_list()["items"]) == ["cdn.track9.example", "sub.track7.example"]
+   and [x for x in w if not x.startswith("PATCH /lists/" + allow_list()["id"])] == []
+   and "compared part" in out, "a new exception patches only the exception list (no full read, no policy change)")
+check(exp)
+write_file("allowlist.txt", open(f"{WORK}/allowlist.txt").read().replace("cdn.track9.example\n", "").replace("sub.track7.example\n", ""))
+out, w = run("last exception removed", src, FULL_CHECK="")
+ok(allow_list() is None and any(x.startswith("PUT /rules/") for x in w), "no exceptions left: policy updated, exception list deleted")
+check(exp)
+write_file("allowlist.txt", open(f"{WORK}/allowlist.txt").read() + "sub.track7.example\n")
+out, w = run("exception back", src)
+ok(allow_list() and allow_list()["items"] == ["sub.track7.example"], "exception list recreated and referenced")
 ok("skipped 1 invalid line" in out, "invalid allowlist line skipped with a warning")
 
 write_file("denylist.txt", "my-tracker.example.net\n*.telemetry.example.org\nad00007.track7.example\nnew1.ads.example\n")
@@ -163,7 +189,8 @@ out, w = run("content swapped in dashboard, normal run", src)
 ok("No changes" in out and "swapped-in-dashboard.example" in victim["items"], "quick check misses a same-count swap (expected)")
 n = int(re.search(r"\d+$", victim["name"]).group()) % 6
 out, w = run("part check: a part without the edited list", src, FULL_CHECK="", CHECK_PART=(n + 1) % 6)
-reads = [c for c in STATE["calls"] if c.endswith("/items")]
+block_reads = lambda: [c for c in STATE["calls"] if c.endswith("/items") and not (allow_list() and allow_list()["id"] in c)]
+reads = block_reads()
 ok("compared part" in out and "all match" in out and not w and "swapped-in-dashboard.example" in victim["items"]
    and 0 < len(reads) <= len(own_lists()) // 6 + 1, f"part check read only {len(reads)} of {len(own_lists())} lists, no writes")
 row = log_rows()[0]
@@ -179,7 +206,7 @@ check(exp2)
 parts = []
 for part in range(6):
     run(f"part check {part + 1}/6", src, FULL_CHECK="", CHECK_PART=part)
-    parts += [c for c in STATE["calls"] if c.endswith("/items")]
+    parts += block_reads()
 ok(len(parts) == len(set(parts)) == len(own_lists()), "the 6 parts together compare every list exactly once")
 victim = own_lists()[7]
 victim["items"][0] = "swapped-again.example"
@@ -293,16 +320,16 @@ out, w = run("account full of unused lists", src4 + ["zz-extra.example"])
 check(sorted(set(exp4) | {"zz-extra.example"}))
 ok(all(f"00000000-0000-0000-0000-00000000000{i}" in L for i in range(5)) and "99999999-0000-0000-0000-000000000000" in L,
    "lists used by the Whitelist policy kept")
-ok(len(L) == 250, f"deleted exactly {others_before - (len(L) - len(own_lists()))} unused lists to fit 250")
+ok(len(L) == LIMIT, f"deleted exactly {others_before - (len(L) - len(own_lists()))} unused lists to fit {LIMIT}")
 
 # Full of lists that policies use -> trim, stable across runs
 for lid in [k for k, l in L.items() if l["name"].startswith("Junk_")]:
     del L[lid]
-for n in range(1, 220):
+for n in range(1, LIMIT - 30):
     lid = f"30000000-0000-0000-0000-{n:012d}"
     L[lid] = {"id": lid, "name": f"Used {n}", "type": "DOMAIN", "items": [f"u{n}.com"], "created_at": "2026-02-01"}
     R[f"u{n}"] = {"id": f"u{n}", "name": f"Used {n}", "action": "allow", "filters": ["dns"], "traffic": f"any(dns.domains[*] in ${lid})"}
-free = 250 - (len(L) - len(own_lists()))
+free = LIMIT - (len(L) - len(own_lists()))
 out, w = run("full of lists in use -> trim", src4)
 items = sorted(v for l in own_lists() for v in l["items"])
 ok(len(items) == free * 1000, f"uploaded {len(items):,} domains into the {free} free slots")
@@ -406,8 +433,8 @@ before = set(L)
 p = subprocess.run(["bash", os.path.join(HERE, "..", "block_ads_delete.sh")], cwd=WORK, capture_output=True, text=True, env=dl_env)
 ok(p.returncode == 0 and set(L) == before and "Dry run" in p.stdout, "delete script dry run deletes nothing")
 p = subprocess.run(["bash", os.path.join(HERE, "..", "block_ads_delete.sh"), "--yes"], cwd=WORK, capture_output=True, text=True, env=dl_env)
-ok(p.returncode == 0 and not own_lists() and not [r for r in R.values() if r["name"] == "Block ads"],
-   "delete script removed every 'Block ads - NNN' list and the policy")
+ok(p.returncode == 0 and not own_lists() and not allow_list() and not [r for r in R.values() if r["name"] == "Block ads"],
+   "delete script removed every 'Block ads - NNN' list, the exception list and the policy")
 ok("99999999-0000-0000-0000-000000000000" in L and "wl" in R, "delete script kept 'Block ads exceptions' and other policies")
 ok(len(L) > 10, f"delete script read all {len(L)} remaining lists across pages of 10")
 STATE["page_size"] = None

@@ -7,6 +7,8 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
   dashboard), the next run detects it and repairs it.
 - Verifies Cloudflare after every sync (list ids, item count, policy references).
 - allowlist.txt: domains (and their subdomains) never uploaded. Wins over everything.
+  An allowlisted subdomain of a blocked domain (sub.tracker.com while tracker.com
+  is blocked) goes into the "Block ads - Allow" list, which the policy excludes.
 - denylist.txt: your own domains, blocked on top of OISD.
 - DRY_RUN=true: plan and report every change, write nothing.
 - Warns 14 days before the Cloudflare API token or the GitHub token (passed in
@@ -15,7 +17,7 @@ Sync the OISD small blocklist to Cloudflare Zero Trust Gateway.
 - Safety tripwire: refuses to sync if the download would block a critical
   domain (google.com, cloudflare.com, github.com, ...): a sign the source is
   broken or tampered with.
-- Only lists named exactly "Block ads - NNN" are managed; anything else is left alone.
+- Only lists named exactly "Block ads - NNN" and "Block ads - Allow" are managed; anything else is left alone.
 - Every domain is compared regularly, spread over the runs: each run compares
   one of CHECK_PARTS (6) parts of the lists, in rotation, so no single run reads
   them all. With runs every 6 hours, every list is compared every 36 hours.
@@ -48,8 +50,10 @@ from collections import defaultdict
 
 PREFIX = "Block ads"            # lists named "Block ads - NNN", policy named exactly "Block ads"
 MAX_LIST_SIZE = 1000            # entries per list (Standard plan)
-MAX_LISTS = 250                 # Gateway lists per account (account held 147 at once, so >100 works)
-WARN_LISTS = 225                # warn at 90% of MAX_LISTS
+# Gateway lists per account. Cloudflare documents 100, but this account has held 147 at once,
+# so the real ceiling is higher and unknown: stay under what has been seen to work.
+MAX_LISTS = int(os.environ.get("MAX_LISTS", "140"))
+WARN_LISTS = int(MAX_LISTS * 0.9)  # warn at 90%
 REPACK_SLACK = 1                # repack when we use more than (needed + slack) lists
 MIN_DOMAINS = 10000             # refuse to sync a suspiciously small download
 TOKEN_WARN_DAYS = 14            # warn this many days before a token expires
@@ -61,6 +65,7 @@ MAX_PAGES = 50
 SOURCE_URL = os.environ.get("OISD_URL", "https://small.oisd.nl/domainswild2")
 LIST_FILE = "oisd_small_domainswild2.txt"
 ALLOW_FILE = "allowlist.txt"
+ALLOW_LIST = f"{PREFIX} - Allow"  # allowlisted subdomains of blocked domains; the policy excludes them
 # Never-block tripwire. If the source list contains one of these, or a parent of
 # one (Gateway blocks subdomains), the run stops instead of breaking every device.
 CRITICAL_DOMAINS = {
@@ -411,15 +416,23 @@ def build_desired():
         note(f"Denylist: {len(deny)} entries, {new} not already in OISD")
         if overridden:
             warn(f"{len(overridden)} denylist entries are also allowlisted, so they stay allowed: {', '.join(overridden[:5])}")
+    # Gateway blocks subdomains of a blocked domain, so removing sub.tracker.com from the
+    # blocklist isn't enough while tracker.com is on it: those go into the exception list
+    exceptions = []
     if allow:
         note(f"Allowlist: {len(allow)} entries removed {len(merged) - len(desired)} domains from the blocklist")
         dset = set(desired)
         for a in sorted(allow):
             parent = next((s for s in suffixes(a, include_self=False) if s in dset), None)
             if parent:
-                warn(f"allowlist entry '{a}' stays blocked because its parent '{parent}' is on the "
-                     f"blocklist (Gateway blocks subdomains). Allowlist '{parent}' or use the dashboard Whitelist policy.")
-    return desired
+                exceptions.append(a)
+                log(f"Allowlist: '{a}' is under blocked '{parent}': excepted via '{ALLOW_LIST}'")
+        if exceptions:
+            note(f"Allowlist: {len(exceptions)} subdomain(s) of blocked domains excepted via '{ALLOW_LIST}': "
+                 f"{short(exceptions)}")
+        if len(exceptions) > MAX_LIST_SIZE:
+            raise RuntimeError(f"{len(exceptions)} allowlist exceptions don't fit in one list ({MAX_LIST_SIZE})")
+    return desired, exceptions
 
 
 # ----------------------------------------------------------------- policy ---
@@ -427,8 +440,13 @@ def policy_list_ids(policy):
     return set(LIST_REF.findall(json.dumps(policy))) if policy else set()
 
 
-def upsert_policy(policy, list_ids):
-    traffic = " or ".join(f"any(dns.domains[*] in ${lid})" for lid in list_ids)
+def policy_traffic(list_ids, allow_id=None):
+    block = " or ".join(f"any(dns.domains[*] in ${lid})" for lid in list_ids)
+    return f"not(any(dns.domains[*] in ${allow_id})) and ({block})" if allow_id else block
+
+
+def upsert_policy(policy, list_ids, allow_id=None):
+    traffic = policy_traffic(list_ids, allow_id)
     if policy is None:
         log("Creating policy...")
         write("POST", "/rules", {
@@ -487,7 +505,7 @@ def trim_to_fit(domains, max_domains):
 
 
 # ----------------------------------------------------------------- verify ---
-def verify(final_ids, expected_count):
+def verify(final_ids, expected_count, allow_id=None, exceptions=0):
     problems = []
     for attempt in range(4):
         lists = cf_get_all("/lists")
@@ -502,10 +520,14 @@ def verify(final_ids, expected_count):
             problems.append(f"expected {expected_count:,} domains, found {count:,}")
         if policy is None:
             problems.append("policy missing")
-        elif policy_list_ids(policy) != set(final_ids):
+        elif policy_list_ids(policy) != set(final_ids) | ({allow_id} if allow_id else set()):
             problems.append("policy does not reference exactly the synced lists")
         elif policy.get("action") != "block":
             problems.append(f"policy action is {policy.get('action')!r}, not 'block'")
+        if allow_id:
+            al = next((l for l in lists if l["id"] == allow_id), None)
+            if al is None or int(al.get("count") or 0) != exceptions:
+                problems.append(f"'{ALLOW_LIST}' should hold {exceptions} domains")
         if not problems:
             note(f"Verified in Cloudflare: {count:,} domains in {len(ids)} lists, policy references all of them")
             return
@@ -550,6 +572,33 @@ def part_check(managed, tset):
     return part, contents, problems
 
 
+def sync_allow_list(existing, exceptions):
+    """Create or patch the exception list. Returns (its id or None, what changed)."""
+    if not exceptions:
+        return None, ""
+    want = set(exceptions)
+    if existing is None:
+        log(f"Creating {ALLOW_LIST} ({len(want)} domains)")
+        r = write("POST", "/lists", {"name": ALLOW_LIST, "type": "DOMAIN", "items": [{"value": v} for v in sorted(want)]})
+        return r["result"]["id"], f"{ALLOW_LIST} created ({len(want)})"
+    have = read_list(existing)
+    add, rm = sorted(want - have), sorted(have - want)
+    if not add and not rm:
+        return existing["id"], ""
+    log(f"Patching {ALLOW_LIST}: +{len(add)} -{len(rm)}")
+    write("PATCH", f"/lists/{existing['id']}", {"append": [{"value": v} for v in add],
+                                                "remove": [RAW.get((existing["id"], v), v) for v in rm]})
+    return existing["id"], f"{ALLOW_LIST} +{len(add)} / −{len(rm)}"
+
+
+def delete_stale_allow_lists(allow_lists, allow_id):
+    """Exception lists the policy no longer uses (none left, or a duplicate)."""
+    for l in allow_lists:
+        if l["id"] != allow_id:
+            log(f"Deleting {ALLOW_LIST} list {l['id']} (no longer used)")
+            write("DELETE", f"/lists/{l['id']}")
+
+
 def main():
     if not API_TOKEN or not ACCOUNT_ID:
         raise RuntimeError("API_TOKEN or ACCOUNT_ID secret is not set")
@@ -557,7 +606,7 @@ def main():
     check_tokens()
 
     old = read_lines(LIST_FILE)
-    desired = build_desired()
+    desired, exceptions = build_desired()
     dset = set(desired)
     if old and not FORCE and len(desired) < 0.5 * len(old):
         raise RuntimeError(f"List shrank from {len(old)} to {len(desired)} domains; refusing (run with force to override)")
@@ -570,7 +619,9 @@ def main():
 
     lists = cf_get_all("/lists")
     managed = sorted((l for l in lists if is_managed(l)), key=lambda l: l.get("name") or "")
-    others = [l for l in lists if not is_managed(l)]
+    allow_lists = [l for l in lists if (l.get("name") or "").strip() == ALLOW_LIST]
+    allow_ids_all = {l["id"] for l in allow_lists}
+    others = [l for l in lists if not is_managed(l) and l["id"] not in allow_ids_all]
     rules = cf_get_all("/rules")
     policies = [r for r in rules if r.get("name") == PREFIX]
     policy = policies[0] if policies else None
@@ -582,11 +633,12 @@ def main():
              "Delete the extra one(s) in the dashboard, or lists they reference can't be cleaned up.")
 
     needed = -(-len(desired) // MAX_LIST_SIZE)
-    capacity = MAX_LISTS - len(others)
+    reserved = 1 if exceptions else 0   # a slot for the exception list
+    capacity = MAX_LISTS - len(others) - reserved
     if needed > capacity:
         gone = free_unused_lists(others, rules, needed - capacity)
         others = [l for l in others if l["id"] not in gone]
-        capacity = MAX_LISTS - len(others)
+        capacity = MAX_LISTS - len(others) - reserved
     target = desired
     if needed > capacity:
         if capacity < 1:
@@ -599,25 +651,38 @@ def main():
     rec["domains"] = f"{len(target):,}" + (f" of {len(desired):,}" if len(target) != len(desired) else "")
     rec["vs_repo"] = f"+{added_vs_repo} / −{removed_vs_repo}"
 
+    allow_id, allow_change = sync_allow_list(allow_lists[0] if allow_lists else None, exceptions)
+    allow_refs = {allow_id} if allow_id else set()
+    n_others = len(others) + len(allow_refs)
+
     managed_ids = {l["id"] for l in managed}
     managed_count = sum(int(l.get("count") or 0) for l in managed)
+    refs = policy_list_ids(policy)
+    allow_ok = (refs & (allow_ids_all | allow_refs)) == allow_refs   # policy excludes exactly the exception list
     in_sync = (policy is not None and managed_count == len(target)
-               and policy_list_ids(policy) == managed_ids and len(managed) <= needed + REPACK_SLACK
+               and refs - allow_ids_all - allow_refs == managed_ids and len(managed) <= needed + REPACK_SLACK
                and policy.get("action") == "block")
     prefetched = {}
     if not file_changed and not FORCE and in_sync and not FULL_CHECK:
-        rec["cloudflare"] = "none"
+        rec["cloudflare"] = allow_change or "none"
+        if not allow_ok:   # only the exceptions changed: point the policy at the exception list (or drop it)
+            upsert_policy(policy, [l["id"] for l in managed], allow_id)
+            refs, allow_ok = managed_ids | allow_refs, True
+            rec["cloudflare"] = "; ".join(x for x in (allow_change, "policy updated (allowlist exceptions)") if x)
+            note(f"Policy updated for the allowlist exceptions ({len(exceptions)})")
+        delete_stale_allow_lists(allow_lists, allow_id)
+        quiet_status = "no changes" if rec["cloudflare"] == "none" else "allowlist exceptions updated"
         if not PART_CHECK:
             rec["comparison"] = "counts only"
             note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync")
-            return finish(len(managed), len(others), "no changes")
+            return finish(len(managed), n_others, quiet_status)
         part, prefetched, problems = part_check(managed, tset)
         what = f"compared part {CHECK_PART + 1} of {CHECK_PARTS} ({len(part)} lists)"
         if not problems:
             rec["comparison"] = f"part {CHECK_PART + 1}/{CHECK_PARTS}: {len(part)} lists, all match"
             note(f"No changes: {len(target):,} domains in {len(managed)} lists, Cloudflare in sync; "
                  f"{what}, all match")
-            return finish(len(managed), len(others), "no changes")
+            return finish(len(managed), n_others, quiet_status)
         rec["comparison"] = (f"part {CHECK_PART + 1}/{CHECK_PARTS}: {len(part)} lists, found "
                              f"{', '.join(problems)}, so compared all {len(managed)}")
         note(f"Cloudflare was edited outside this sync: {what} and found {', '.join(problems)}. "
@@ -708,8 +773,9 @@ def main():
     final_ids = keep + new_ids
     if not final_ids:
         raise RuntimeError("No lists to reference in the policy")
-    if policy is None or policy_list_ids(policy) != set(final_ids) or policy.get("action") != "block" or FORCE:
-        upsert_policy(policy, final_ids)
+    if (policy is None or refs - allow_ids_all - allow_refs != set(final_ids) or not allow_ok
+            or policy.get("action") != "block" or FORCE):
+        upsert_policy(policy, final_ids, allow_id)
         policy_note = ("policy would be " if DRY_RUN else "policy ") + ("created" if policy is None else "updated")
     else:
         policy_note = "policy unchanged"
@@ -717,19 +783,21 @@ def main():
     for lid in drop:
         log(f"Deleting empty list {names[lid]}")
         write("DELETE", f"/lists/{lid}")
+    delete_stale_allow_lists(allow_lists, allow_id)
 
     total_add = sum(len(v) for v in append.values()) + sum(len(c) for c in new_chunks)
     total_rm = sum(len(v) for v in remove.values())
     would = "would be " if DRY_RUN else ""
     rec["cloudflare"] = (f"{mode}: {patched} lists patched, {len(new_ids)} created, {len(drop)} deleted; "
                          f"+{total_add:,} / −{total_rm:,} entries" + ("" if policy_note == "policy unchanged" else f"; {policy_note}")
-                         ) if patched or new_ids or drop or policy_note != "policy unchanged" else "none"
+                         + (f"; {allow_change}" if allow_change else "")
+                         ) if patched or new_ids or drop or policy_note != "policy unchanged" or allow_change else "none"
     note(f"Domains: {len(target):,} uploaded of {len(desired):,} (+{added_vs_repo} / −{removed_vs_repo} vs last sync)")
     note(f"Cloudflare ({mode}): {patched} lists {would}patched, {len(new_ids)} {would}created, {len(drop)} {would}deleted, "
          f"{total_add} entries {would}added, {total_rm} {would}removed, {policy_note}")
     if not DRY_RUN:
-        verify(final_ids, len(target))
-    return finish(len(final_ids), len(others), "dry run" if DRY_RUN else "synced")
+        verify(final_ids, len(target), allow_id, len(exceptions))
+    return finish(len(final_ids), n_others, "dry run" if DRY_RUN else "synced")
 
 
 def finish(own, others, status):

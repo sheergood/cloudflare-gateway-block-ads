@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove the "Block ads" policy and every "Block ads" list from Cloudflare Gateway.
+# Remove the "Block ads" policy and every "Block ads" list (and "Block ads - Allow") from Cloudflare Gateway.
 # Usage:  API_TOKEN=xxx ACCOUNT_ID=yyy ./block_ads_delete.sh          (dry run)
 #         API_TOKEN=xxx ACCOUNT_ID=yyy ./block_ads_delete.sh --yes    (delete)
 set -euo pipefail
@@ -32,11 +32,11 @@ get_all() {
 lists=$(get_all /lists)
 rules=$(get_all /rules)
 policy_ids=$(jq -r --arg P "$PREFIX" '.[] | select((.name // "") == $P) | .id' <<<"$rules" | sort -u)
-# Only lists named exactly "Block ads - NNN" (the sync's own); never e.g. "Block ads exceptions"
-list_ids=$(jq -r --arg P "$PREFIX" '.[] | select((.name // "") | test("^" + $P + " - [0-9]+$")) | .id' <<<"$lists" | sort -u)
+# Only the sync's own lists, named exactly "Block ads - NNN" or "Block ads - Allow"; never e.g. "Block ads exceptions"
+list_ids=$(jq -r --arg P "$PREFIX" '.[] | select((.name // "") | test("^" + $P + " - ([0-9]+|Allow)$")) | .id' <<<"$lists" | sort -u)
 
 echo "Policies named '$PREFIX': $(grep -c . <<<"$policy_ids" || true)"
-echo "Lists named '$PREFIX - NNN': $(grep -c . <<<"$list_ids" || true)"
+echo "Lists named '$PREFIX - NNN' or '$PREFIX - Allow': $(grep -c . <<<"$list_ids" || true)"
 
 if [[ "${1:-}" != "--yes" ]]; then
     echo "Dry run. Re-run with --yes to delete."
