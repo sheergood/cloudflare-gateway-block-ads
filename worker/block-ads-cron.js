@@ -18,7 +18,8 @@
 //           STATE (KV namespace: the last OISD version seen and when the last sync started),
 //           GH_REPO (optional text: owner/repo, for a fork with another name),
 //           HC_PING_URL (optional secret: healthchecks.io ping URL; a failed trigger pings /fail).
-// Deployed by hand (Cloudflare API or dashboard); this file is the source of truth.
+// Deployed by the workflow when this file changes on main (worker/deploy.sh: code only, the
+// bindings and cron trigger are set once in Cloudflare). This file is the source of truth.
 
 const DEFAULT_REPO = "sheergood/cloudflare-gateway-block-ads";
 const WORKFLOW = "block_ads_update.yml";
