@@ -57,12 +57,62 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      worker: ${{ steps.changes.outputs.worker }}
+    steps:
+      - name: What changed
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          FORCED: ${{ github.event.forced }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
+        # lists_only: a push that only edits allowlist.txt / denylist.txt skips the tests (no code
+        # changed), so an unblock reaches Cloudflare in about 30 s instead of about 3 min.
+        # worker: the push changed worker/block-ads-cron.js, so deploy it.
+        # Anything unclear (a pull request, a force-push, 20+ commits) runs the tests and deploys.
+        run: |
+          files=$(jq -r 'if type == "array" then .[] | ((.added // []) + (.modified // []) + (.removed // []))[] else empty end' <<<"$COMMITS")
+          n=$(jq 'if type == "array" then length else 0 end' <<<"$COMMITS")
+          lists_only=false
+          worker=true
+          if [ "$EVENT" = push ] && [ "$FORCED" != true ] && [ "$n" -gt 0 ] && [ "$n" -lt 20 ] && [ -n "$files" ]; then
+            grep -qvxE 'allowlist\.txt|denylist\.txt' <<<"$files" || lists_only=true
+            grep -qxF 'worker/block-ads-cron.js' <<<"$files" || worker=false
+          fi
+          echo "Changed in this push: $(echo $files)"
+          echo "lists_only=$lists_only worker=$worker"
+          echo "lists_only=$lists_only" >> "$GITHUB_OUTPUT"
+          echo "worker=$worker" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout code
+        if: steps.changes.outputs.lists_only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run tests
+        if: steps.changes.outputs.lists_only != 'true'
+        run: python3 -I tests/test_sync.py
+
+      - name: Test the Worker
+        if: steps.changes.outputs.lists_only != 'true'
+        run: node tests/test_worker.mjs
+
+  deploy_worker:
+    name: Deploy the Worker to Cloudflare
+    needs: test
+    # A push to main that changed worker/block-ads-cron.js, once the tests passed
+    if: ${{ github.event_name == 'push' && needs.test.result == 'success' && needs.test.outputs.worker == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Run tests
-        run: python3 -I tests/test_sync.py
+      - name: Upload the Worker code (bindings, secrets and schedule stay as they are)
+        env:
+          # A token with Account → Workers Scripts → Edit: WORKER_DEPLOY_TOKEN if set, else API_TOKEN
+          CF_TOKEN: ${{ secrets.WORKER_DEPLOY_TOKEN || secrets.API_TOKEN }}
+          ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
+        run: bash worker/deploy.sh
 
   block_ads_update:
     name: Sync blocklist to Cloudflare

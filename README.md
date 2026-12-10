@@ -36,13 +36,17 @@ GitHub's own schedule is unreliable on forks, so runs are started by a small Clo
    - `HC_PING_URL` (secret, optional): your healthchecks.io ping URL, so a failed trigger alerts you at once
 5. In **Settings → Trigger events**, add a cron trigger: `23 * * * *`.
 
+After that, a push to main that changes `worker/block-ads-cron.js` deploys it (once the tests pass). Only the code is uploaded; the bindings, secrets and cron trigger stay as they are. This needs a Cloudflare token with **Account → Workers Scripts → Edit**: add that permission to `API_TOKEN`, or save a separate token that has it as the `WORKER_DEPLOY_TOKEN` secret. Without it the deploy job fails with a message saying so, and the sync still runs. To deploy by hand: `CF_TOKEN=... ACCOUNT_ID=... worker/deploy.sh`.
+
 ## Usage
 
 ### Force a resync
 Actions → **Block ads update** → **Run workflow**, tick **force**.
 
 ### Unblock a domain
-Add it to `allowlist.txt` and commit. Its subdomains are unblocked too. The next run (triggered by the push) removes it from Cloudflare. A subdomain can't be unblocked while its parent domain is on the blocklist; the run summary warns when that happens.
+Add it to `allowlist.txt` and commit. Its subdomains are unblocked too. The push starts a run that removes it from Cloudflare, usually within a minute: a push that only changes `allowlist.txt` or `denylist.txt` skips the tests, since no code changed.
+
+Gateway blocks every subdomain of a blocked domain, so allowlisting `sub.tracker.com` while `tracker.com` is on the blocklist needs more than removing it from the lists. The run puts such entries in a list named `Block ads - Allow`, and the "Block ads" policy skips anything in it (`not(any(dns.domains[*] in $Allow)) and (...)`). `tracker.com` itself stays blocked. The list is created when the first such entry appears and deleted when the last one goes. It only exempts the entry from "Block ads"; other policies (Cloudflare Security, for example) still apply.
 
 ### Block extra domains
 Add them to `denylist.txt` and commit. They're blocked on top of the OISD list, subdomains included. If a domain is in both files, `allowlist.txt` wins.
@@ -51,11 +55,11 @@ Add them to `denylist.txt` and commit. They're blocked on top of the OISD list, 
 Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run summary lists every change it would make. Nothing in Cloudflare or the repo is changed.
 
 ### Safety checks on every run
-- The test suite (`tests/test_sync.py`, against a mock Cloudflare API) runs on every pull request and every push to main. If it fails on a push, that sync doesn't run. Worker-triggered runs skip it, since their code already passed.
+- The tests (`tests/test_sync.py` against a mock Cloudflare API, and `tests/test_worker.mjs` for the Worker) run on every pull request and every push to main. If they fail on a push, that sync doesn't run. Worker-triggered runs skip them, since their code already passed, and so do pushes that only change `allowlist.txt` or `denylist.txt`.
 - If the "Block ads" policy is disabled in Cloudflare, every run warns (it's left as you set it). If its action is changed from block, the run changes it back.
 - After syncing, the script reads Cloudflare back and checks the list count, domain count and policy. A mismatch fails the run, and the next run repairs it.
 - The run stops before touching Cloudflare if the downloaded list would block a critical domain (google.com, cloudflare.com, github.com and others listed in `CRITICAL_DOMAINS` in `block_ads.py`). That usually means the source is broken or has been tampered with.
-- Only lists named exactly `Block ads - 001`, `Block ads - 002` and so on are managed. Your other lists are never changed, even if their names contain "Block ads".
+- Only lists named exactly `Block ads - 001`, `Block ads - 002` and so on (and `Block ads - Allow`) are managed. Your other lists are never changed, even if their names contain "Block ads".
 - If you push while a run is in progress, the run rebases its list commit onto yours and retries the push.
 - Every page of API results is read. If the API returns an incomplete listing, the run stops before changing anything.
 - Requests are paced under Cloudflare's 600 per minute limit. If a rate limit is hit anyway, the run waits as long as Cloudflare asks and then continues.
@@ -74,7 +78,7 @@ GitHub does not notify you when scheduled runs silently stop. To catch that:
 Every successful run pings it, failures ping `/fail`, and if no ping arrives in time you get an alert. If the secret isn't set, the ping is skipped.
 
 ### When the account runs out of list slots
-The script allows up to 250 Gateway lists (`MAX_LISTS` in `block_ads.py`) and warns at 225. If the blocklist needs more slots than are free, it:
+The script allows up to 140 Gateway lists (`MAX_LISTS` in `block_ads.py`) and warns at 126. Cloudflare documents a limit of 100 lists per account, but this account has held 147 at once, so the real limit is higher and unknown; 140 stays under what has been seen to work. If the blocklist needs more slots than are free, it:
 1. Deletes **DOMAIN lists that no Gateway policy uses** (for example leftovers from other tools), oldest first, and only as many as it needs. Lists that any policy uses are never touched.
 2. If it still doesn't fit, it uploads as many domains as fit. The same subset is kept on every run, and the run summary shows a warning.
 
