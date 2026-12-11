@@ -9597,7 +9597,6 @@ banner.cz
 banner.easyspace.com
 banner.elisa.net
 banner.goldenpalace.com
-banner.hpmdnetwork.ru
 banner.immowelt.de
 banner.inyourpocket.com
 banner.kaktus.media
@@ -12663,7 +12662,6 @@ cdn.nsuky.com
 cdn.optmn.cloud
 cdn.paqod.com
 cdn.pinktriangle.ca
-cdn.plausible.poweredby.soy
 cdn.polarbyte.com
 cdn.posawaj.com
 cdn.powerinboxedge.com
@@ -26857,6 +26855,7 @@ hpk42r7a.de
 hpksppeewaoyu.website
 hplorfdbzidtd.site
 hpmbyhkmydnna.space
+hpmdnetwork.ru
 hpmstr.com
 hpojauedaxizv.site
 hpowfhyhqgtvg.website
@@ -41892,6 +41891,7 @@ plausible.mubai3.top
 plausible.mywebby.co.uk
 plausible.omgapi.org
 plausible.paimon.moe
+plausible.poweredby.soy
 plausible.pronouns.cc
 plausible.root-nation.net
 plausible.scimago.es
