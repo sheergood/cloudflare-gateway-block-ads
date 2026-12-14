@@ -3951,7 +3951,6 @@ ad.virtual-nights.com
 ad.vkool.net
 ad.wavu.hu
 ad.weibo.com
-ad.weplayer.cc
 ad.winrar.com.cn
 ad.woman.mynavi.jp
 ad.wrtn.ai
@@ -15025,7 +15024,6 @@ crossengage.io
 crosspreferrite.com
 crosspromo.voodoo.io
 crosspromotion-us.avosapps.us
-crosspromotion.weplayer.cc
 crotalmoonman.com
 crottaldrudged.com
 crouchedmonarch.com
@@ -59307,6 +59305,7 @@ wenog.com
 wensonk.com
 wenxue.weimeifan.net
 wenxue.youzhicn.com
+weplayer.cc
 weptnastyturmoil.com
 weptseasickrhythm.com
 weqeagfolnehx.space
