@@ -302,6 +302,20 @@
         .on("animationend", function () { this.style.strokeDasharray = "none"; this.style.animation = "none"; });
     });
 
+    // Stretches with no value get a dotted line along the bottom, from the last point before to
+    // the first point after. For a rate that means periods with no queries, so nothing to divide.
+    if (cfg.gaps) shown.forEach((s) => {
+      let first = -1;
+      data.forEach((d, i) => {
+        const empty = d[s.key] == null;
+        if (empty && first < 0) first = i;
+        if (first < 0 || (empty && i < data.length - 1)) return;
+        const from = data[Math.max(0, first - 1)], to = data[i];
+        lines.append("line").attr("class", "gap").attr("x1", x(from.t)).attr("x2", x(to.t)).attr("y1", y(0)).attr("y2", y(0)).style("stroke", s.color);
+        first = -1;
+      });
+    });
+
     const cross = svg.append("line").attr("class", "cross").attr("y1", top).attr("y2", H - bottom).style("display", "none");
     const dots = svg.append("g").style("display", "none");
     shown.forEach((s) => dots.append("circle").attr("r", 4.5).style("fill", s.color).style("stroke", "var(--ring)").style("stroke-width", 2).attr("data-k", s.key));
@@ -313,8 +327,8 @@
       if (!d) return;
       const cx = x(d.t);
       cross.style("display", null).attr("x1", cx).attr("x2", cx);
-      dots.style("display", null).selectAll("circle").attr("cx", cx).attr("cy", function () { const v = d[this.getAttribute("data-k")]; return v == null ? -99 : y(v); });
-      showTip(event, tfFull()(d.t), shown.map((s) => ({ color: s.color, label: s.label, value: (s.show || fmt)(d[s.key]) })));
+      dots.style("display", null).selectAll("circle").attr("cx", cx).attr("cy", function () { const v = d[this.getAttribute("data-k")]; return v == null ? (cfg.gaps ? y(0) : -99) : y(v); });
+      showTip(event, tfFull()(d.t), shown.map((s) => ({ color: s.color, label: s.label, value: d[s.key] == null && cfg.gaps ? cfg.gaps : (s.show || fmt)(d[s.key]) })));
     };
     svg.append("rect").attr("x", left).attr("y", 0).attr("width", Math.max(0, W - left - right)).attr("height", H).attr("fill", "transparent")
       .on("pointermove", move).on("pointerdown", move)
@@ -332,7 +346,7 @@
     drawTimeline(first && firstPlay("timeline"));
     const avg = num(state.data.summary.blocked_pct);
     lineChart($("rate"), {
-      data: points(), height: 200, label: "Share of queries blocked over time", yFormat: (v) => v + "%", fill: 0.16, noToggle: true,
+      data: points(), height: 200, label: "Share of queries blocked over time", yFormat: (v) => v + "%", fill: 0.16, noToggle: true, gaps: "No queries",
       series: [{ key: "blocked_pct", label: "Blocked", color: BLOCKED, show: pct }],
       ref: avg == null ? null : { value: avg, label: "Average " + pct(avg) },
       animate: first && firstPlay("rate"),
