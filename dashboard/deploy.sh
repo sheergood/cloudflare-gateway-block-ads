@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy the DNS dashboard (dashboard/) as the dns-dashboard Worker, on <name>.<your-subdomain>.workers.dev.
+# Deploy the DNS dashboard (dashboard/) as the dns-dashboard Worker.
 #
 # Needs a Cloudflare API token with Account → Workers Scripts → Edit (CF_TOKEN) and ACCOUNT_ID.
 # Optional:
@@ -7,6 +7,8 @@
 #                            the values the Worker already has are kept.
 #   ANALYTICS_TOKEN          a token with Account → Account Analytics → Read, saved as the Worker's
 #                            CF_API_TOKEN secret. When not given, the secret it has is kept.
+#   WORKERS_DEV              true or false: serve on workers.dev. When not given, it stays as it is
+#                            (on for a new Worker). Custom domains are kept as they are.
 # Usage: CF_TOKEN=xxx ACCOUNT_ID=yyy dashboard/deploy.sh
 set -euo pipefail
 
@@ -78,13 +80,30 @@ if [ -n "${ANALYTICS_TOKEN:-}" ]; then
     echo "Saved the analytics token as the Worker's CF_API_TOKEN secret"
 fi
 
-# Reachable on workers.dev; preview URLs off, so every way in goes through Access
-code=$(cf POST "$API/subdomain" "$TMP/sub.json" -H "Content-Type: application/json" --data '{"enabled": true, "previews_enabled": false}')
-ok "$code" "$TMP/sub.json" || fail "Turning on the workers.dev address" "$code" "$TMP/sub.json"
+# workers.dev: WORKERS_DEV=true/false turns it on or off; unset keeps it as it is (on for a new
+# Worker). Preview URLs are always off, so every way in goes through Access.
+was=$(cf GET "$API/subdomain" "$TMP/sub-now.json")
+if [ -n "${WORKERS_DEV:-}" ]; then
+    want=$([ "$WORKERS_DEV" = true ] && echo true || echo false)
+elif [ "$was" = 200 ] && [ "$(jq -r '.result.enabled' "$TMP/sub-now.json" 2>/dev/null)" = false ]; then
+    want=false
+else
+    want=true
+fi
+code=$(cf POST "$API/subdomain" "$TMP/sub.json" -H "Content-Type: application/json" --data "{\"enabled\": $want, \"previews_enabled\": false}")
+ok "$code" "$TMP/sub.json" || fail "Setting the workers.dev address" "$code" "$TMP/sub.json"
 
-code=$(cf GET "$BASE/accounts/${ACCOUNT_ID}/workers/subdomain" "$TMP/subdomain.json")
-sub=$(jq -r '.result.subdomain // empty' "$TMP/subdomain.json" 2>/dev/null || true)
-echo "Deployed $NAME: $(cat "$DIR/worker.js" "$DIR/index.html" "$DIR/app.js" | sha256sum | cut -c1-16)${sub:+ → https://$NAME.$sub.workers.dev}"
+# Where it can be opened: its custom domains (added once in the dashboard or the API; uploads
+# leave them alone), and workers.dev when that's on
+urls=$(cf GET "$BASE/accounts/${ACCOUNT_ID}/workers/domains?service=${NAME}" "$TMP/domains.json" >/dev/null; jq -r '.result[]?.hostname | "https://" + .' "$TMP/domains.json" 2>/dev/null || true)
+if [ "$want" = true ]; then
+    cf GET "$BASE/accounts/${ACCOUNT_ID}/workers/subdomain" "$TMP/subdomain.json" >/dev/null
+    sub=$(jq -r '.result.subdomain // empty' "$TMP/subdomain.json" 2>/dev/null || true)
+    [ -n "$sub" ] && urls=$(printf '%s\n%s' "$urls" "https://$NAME.$sub.workers.dev")
+fi
+urls=$(echo "$urls" | sed '/^$/d' | paste -sd ' ' -)
+echo "Deployed $NAME: $(cat "$DIR/worker.js" "$DIR/index.html" "$DIR/app.js" | sha256sum | cut -c1-16)${urls:+ → $urls}"
+[ -n "$urls" ] || echo "::warning::$NAME has no address: add a custom domain, or set WORKERS_DEV=true (README, \"DNS dashboard\")."
 
 code=$(cf GET "$API/secrets" "$TMP/secrets.json")
 has_token=$(jq -r '[.result[]? | select(.name == "CF_API_TOKEN")] | length' "$TMP/secrets.json" 2>/dev/null || echo 0)

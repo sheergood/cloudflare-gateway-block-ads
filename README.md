@@ -86,7 +86,7 @@ The script allows up to 140 Gateway lists (`MAX_LISTS` in `block_ads.py`) and wa
 Run `block_ads_delete.sh` locally with `API_TOKEN` and `ACCOUNT_ID` set: first as a dry run, then with `--yes`. If you set up the DNS dashboard, delete the `dns-dashboard` Worker and its Access application in the Cloudflare dashboard too.
 
 ## DNS dashboard
-A private NextDNS-style page for your Gateway DNS traffic, served by its own Worker (`dashboard/`) at `https://dns-dashboard.<your-subdomain>.workers.dev`. It shows:
+A private NextDNS-style page for your Gateway DNS traffic, served by its own Worker (`dashboard/`) on a domain of yours (e.g. `https://dns.example.com`) or at `https://dns-dashboard.<your-subdomain>.workers.dev`. It shows:
 - totals, the blocked share and the change from the previous period;
 - queries and block rate over time;
 - top resolved, blocked and root domains, with site icons;
@@ -109,11 +109,20 @@ It covers the last 24 hours, 7 days or 14 days. Cloudflare keeps these logs for 
 ### Setup
 1. **Analytics token.** Create a token (My Profile → API Tokens → Create Token → Custom token) with **Account → Account Analytics → Read** for your account. Save it as the repository secret `DASHBOARD_ANALYTICS_TOKEN`. The deploy saves it as the Worker's `CF_API_TOKEN` secret.
 2. **First deploy.** Run **Actions → Dashboard → Run workflow**. Merging a change to `dashboard/` also deploys. This creates the `dns-dashboard` Worker, using the same `WORKER_DEPLOY_TOKEN` as the cron Worker. Until step 4 it shows only a setup notice.
-3. **Turn on Access.** In the Cloudflare dashboard, go to **Workers & Pages → dns-dashboard → Settings → Domains & Routes**. Select **Enable Cloudflare Access** for `workers.dev`, then **Manage Cloudflare Access** and make sure the policy allows only your email. On that Access application, copy its **Application Audience (AUD) Tag**.
+3. **Pick an address and protect it with Access.** Do either a or b.
+   - **a. Your own domain (recommended).**
+     1. In **Zero Trust → Access → Applications**, add a **Self-hosted** application for the hostname, e.g. `dns.example.com`. Give it a policy that allows only your email.
+     2. Then attach the hostname in **Workers & Pages → dns-dashboard → Settings → Domains & Routes → Add → Custom domain**. Cloudflare creates the DNS record and certificate.
+     3. Set the repository variable `DASHBOARD_WORKERS_DEV` to `false` so the workers.dev address is turned off.
+   - **b. workers.dev.** In **Workers & Pages → dns-dashboard → Settings → Domains & Routes**, select **Enable Cloudflare Access** for `workers.dev`. Then select **Manage Cloudflare Access** and make sure the policy allows only your email.
+
+   Either way, copy the Access application's **Application Audience (AUD) Tag**.
 4. **Tell the Worker.** Add two repository variables (Settings → Secrets and variables → Actions → **Variables**):
    - `DASHBOARD_ACCESS_TEAM`: your team domain, e.g. `myteam.cloudflareaccess.com` (Zero Trust → Settings).
    - `DASHBOARD_ACCESS_AUD`: the AUD tag from step 3.
 
-   Then run the Dashboard workflow again. Open the URL and sign in with the one-time PIN Access emails you.
+   Then run the Dashboard workflow again. Open the address and sign in with the one-time PIN Access emails you.
+
+Deploys keep the custom domain, the Access settings and the token secret as they are. They change them only when the matching secret or variable is set.
 
 The tests (`tests/test_dashboard.mjs`) mock Cloudflare, Access and DuckDuckGo. They run on every pull request and push that changes the dashboard.

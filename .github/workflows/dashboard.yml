@@ -5,6 +5,7 @@ name: Dashboard
 #   DASHBOARD_ANALYTICS_TOKEN  secret: token with Account → Account Analytics → Read
 #   DASHBOARD_ACCESS_TEAM      variable: Access team domain, e.g. myteam.cloudflareaccess.com
 #   DASHBOARD_ACCESS_AUD       variable: the Access application's AUD tag
+#   DASHBOARD_WORKERS_DEV      variable, optional: true or false to turn the workers.dev address on or off
 # See the README, "DNS dashboard".
 on:
   push:
@@ -60,4 +61,5 @@ jobs:
           ANALYTICS_TOKEN: ${{ secrets.DASHBOARD_ANALYTICS_TOKEN }}
           ACCESS_TEAM: ${{ vars.DASHBOARD_ACCESS_TEAM }}
           ACCESS_AUD: ${{ vars.DASHBOARD_ACCESS_AUD }}
+          WORKERS_DEV: ${{ vars.DASHBOARD_WORKERS_DEV }}
         run: bash dashboard/deploy.sh
