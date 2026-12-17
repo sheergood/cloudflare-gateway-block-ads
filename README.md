@@ -97,7 +97,7 @@ A private NextDNS-style page for your Gateway DNS traffic, served by its own Wor
 
 It covers the last 24 hours, 7, 14 or 30 days. Cloudflare keeps these logs for 31 days, so ranges up to 14 days are compared with the period before them and 30 days is not.
 
-The page follows your system's light or dark setting; the buttons in its top bar switch the theme and the background colours, and your choice is remembered in that browser. The last button signs you out of Cloudflare Access (press it twice: the first press asks).
+The page follows your system's light or dark setting; the buttons in its top bar switch the theme and the background colours, and your choice is remembered in that browser. The last button signs you out of Cloudflare Access (press it twice: the first press turns it red).
 
 **How it works.**
 - One Cloudflare GraphQL Analytics request loads every number on the page. The answer is reused for 5 minutes, well inside Cloudflare's limit of 300 GraphQL requests per 5 minutes.
