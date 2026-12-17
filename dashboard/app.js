@@ -302,16 +302,22 @@
         .on("animationend", function () { this.style.strokeDasharray = "none"; this.style.animation = "none"; });
     });
 
-    // Stretches with no value get a dotted line along the bottom, from the last point before to
-    // the first point after. For a rate that means periods with no queries, so nothing to divide.
+    // Stretches with no value are joined by dots, from where the line stops to where it picks up
+    // again (or level to the edge when there is no point on that side). For a rate that means
+    // periods with no queries, so nothing to divide. bridged: where the dots are at each such point.
+    const bridged = new Map();
     if (cfg.gaps) shown.forEach((s) => {
       let first = -1;
       data.forEach((d, i) => {
         const empty = d[s.key] == null;
         if (empty && first < 0) first = i;
         if (first < 0 || (empty && i < data.length - 1)) return;
-        const from = data[Math.max(0, first - 1)], to = data[i];
-        lines.append("line").attr("class", "gap").attr("x1", x(from.t)).attr("x2", x(to.t)).attr("y1", y(0)).attr("y2", y(0)).style("stroke", s.color);
+        const before = first > 0 ? data[first - 1] : null, after = empty ? null : d, last = empty ? i : i - 1;
+        if (before || after) {
+          const x1 = x((before || data[first]).t), x2 = x((after || data[last]).t), y1 = y((before || after)[s.key]), y2 = y((after || before)[s.key]);
+          lines.append("line").attr("class", "gap").attr("x1", x1).attr("x2", x2).attr("y1", y1).attr("y2", y2).style("stroke", s.color);
+          for (let k = first; k <= last; k++) bridged.set(s.key + k, x2 === x1 ? y1 : y1 + (y2 - y1) * (x(data[k].t) - x1) / (x2 - x1));
+        }
         first = -1;
       });
     });
@@ -323,11 +329,11 @@
     const move = (event) => {
       const [mx] = d3.pointer(event, svg.node());
       const scale = W / (svg.node().getBoundingClientRect().width || W);
-      const d = data[bis(data, x.invert(mx * scale))];
+      const at = bis(data, x.invert(mx * scale)), d = data[at];
       if (!d) return;
       const cx = x(d.t);
       cross.style("display", null).attr("x1", cx).attr("x2", cx);
-      dots.style("display", null).selectAll("circle").attr("cx", cx).attr("cy", function () { const v = d[this.getAttribute("data-k")]; return v == null ? (cfg.gaps ? y(0) : -99) : y(v); });
+      dots.style("display", null).selectAll("circle").attr("cx", cx).attr("cy", function () { const v = d[this.getAttribute("data-k")]; return v == null ? bridged.get(this.getAttribute("data-k") + at) ?? -99 : y(v); });
       showTip(event, tfFull()(d.t), shown.map((s) => ({ color: s.color, label: s.label, value: d[s.key] == null && cfg.gaps ? cfg.gaps : (s.show || fmt)(d[s.key]) })));
     };
     svg.append("rect").attr("x", left).attr("y", 0).attr("width", Math.max(0, W - left - right)).attr("height", H).attr("fill", "transparent")
