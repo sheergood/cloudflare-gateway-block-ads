@@ -21,6 +21,8 @@ API="$BASE/accounts/${ACCOUNT_ID}/workers/scripts/${NAME}"
 REGISTRY="${NPM_REGISTRY:-https://registry.npmjs.org}"
 D3_VERSION=7.9.0
 D3_SHA384=CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i
+FLAGS_VERSION=0.1.10
+FLAGS_SHA384=khwRTemzZWkDYZ9+Z+cL4KGye7omQSt25J1/RiIDQl66s74qnxoR5tJ2//QPJTDH
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -48,6 +50,15 @@ if [ "$got" != "$D3_SHA384" ]; then
     exit 1
 fi
 
+# The flag font, for systems with no flag emoji of their own (Windows). Same treatment as d3.
+curl -sS --retry 3 --retry-all-errors -f -o "$TMP/flags.tgz" "$REGISTRY/country-flag-emoji-polyfill/-/country-flag-emoji-polyfill-${FLAGS_VERSION}.tgz"
+tar -xzf "$TMP/flags.tgz" -C "$TMP" package/dist/TwemojiCountryFlags.woff2
+got=$(openssl dgst -sha384 -binary "$TMP/package/dist/TwemojiCountryFlags.woff2" | openssl base64 -A)
+if [ "$got" != "$FLAGS_SHA384" ]; then
+    echo "::error::country-flag-emoji-polyfill ${FLAGS_VERSION} from the npm registry doesn't match its pinned hash (got sha384-$got)"
+    exit 1
+fi
+
 # Keep the Access settings the Worker already has unless new ones are given
 code=$(cf GET "$API/settings" "$TMP/settings.json")
 current() { [ "$code" = 200 ] && jq -r --arg n "$1" '[.result.bindings[]? | select(.type == "plain_text" and .name == $n) | .text][0] // empty' "$TMP/settings.json" || true; }
@@ -70,6 +81,7 @@ code=$(cf PUT "$API" "$TMP/put.json" \
     -F "index.html=@$DIR/index.html;type=text/plain;filename=index.html" \
     -F "app.js.txt=@$DIR/app.js;type=text/plain;filename=app.js.txt" \
     -F "geo.js.txt=@$DIR/geo.js;type=text/plain;filename=geo.js.txt" \
+    -F "flags.woff2=@$TMP/package/dist/TwemojiCountryFlags.woff2;type=application/octet-stream;filename=flags.woff2" \
     -F "d3.js.txt=@$TMP/package/dist/d3.min.js;type=text/plain;filename=d3.js.txt")
 ok "$code" "$TMP/put.json" || fail "Worker upload" "$code" "$TMP/put.json"
 
