@@ -158,6 +158,7 @@ check("geo.js: one bit per dot of the grid, and about a third of them land", lan
 check("geo.js: every country sits inside the map", spots.length > 200 && spots.every(([cc, at]) => /^[A-Z]{2}$/.test(cc) && at.length === 2 && at.every((v) => Number.isInteger(v) && v >= 0 && v <= 1000)));
 check("geo.js: countries are where they should be", win.GEO.at.IN[0] > win.GEO.at.US[0] && win.GEO.at.AU[1] > win.GEO.at.IN[1] && win.GEO.at.IS[1] < win.GEO.at.IN[1] && win.GEO.at.JP[0] > win.GEO.at.IN[0] && win.GEO.ratio > 2 && win.GEO.ratio < 2.6, JSON.stringify([win.GEO.at.IN, win.GEO.at.US]));
 check("page has one map, behind the headline number, and a still tab icon", html.includes('<canvas class="backdrop" id="world-hero"') && (html.match(/<canvas/g) || []).length === 1 && /<link rel="icon" href="data:image\/svg\+xml,/.test(html));
+check("page has a sign-out link to the Access logout address", /<a class="icon-btn out" id="signout" href="\/cdn-cgi\/access\/logout"/.test(html) && APP.includes('$("signout")'));
 const boot = await get("/boot.js");
 const bootText = await boot.text();
 check("boot.js served: sets the saved theme before the page paints", boot.status === 200 && (boot.headers.get("Content-Type") || "").startsWith("text/javascript") && bootText.includes("dns-theme") && html.includes('<script src="/boot.js"></script>'));

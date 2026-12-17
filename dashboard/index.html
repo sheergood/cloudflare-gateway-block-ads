@@ -111,8 +111,8 @@ h3, .label { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); 
 .dock a svg { display: none; }
 .dock a[aria-current="true"] { color: var(--fg); }
 .thumb { position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 999px; background: var(--pop); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), inset 0 1px 0 var(--shine); }
-.tools { display: flex; align-items: center; gap: 8px; }
-.updated { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.updated { font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .seg { position: relative; display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: var(--chip); }
 .seg button { position: relative; z-index: 1; border: 0; background: none; color: var(--muted); font-size: 13px; padding: 6px 12px; border-radius: 999px; cursor: pointer; white-space: nowrap; transition: color 0.25s; }
 .seg button.on { color: var(--fg); font-weight: 600; }
@@ -121,6 +121,10 @@ h3, .label { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); 
 .icon-btn:hover { background: var(--chip-hi); color: var(--fg); }
 .icon-btn:active { transform: scale(0.9); }
 .icon-btn.spin svg.i { animation: spin 0.9s linear infinite; }
+.icon-btn.out { text-decoration: none; }
+.out .ask { position: absolute; z-index: 2; right: 0; top: 0; height: 100%; display: none; align-items: center; gap: 7px; padding: 0 14px 0 11px; border-radius: 999px;
+  background: #c4302f; color: #fff; font-size: 13px; font-weight: 600; white-space: nowrap; box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.5); }
+.out.armed .ask { display: inline-flex; animation: pop 0.25s var(--spring); }
 .icon-btn .count { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
 .icon-btn .count circle { fill: none; stroke: var(--a1); stroke-width: 2; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 1s linear; }
 .swatch { width: 16px; height: 16px; border-radius: 50%; background: conic-gradient(from 210deg, var(--a1), var(--a2), var(--a3), var(--a1)); box-shadow: inset 0 0 0 1.5px var(--shine); }
@@ -285,7 +289,13 @@ table.fixed.wide th.barcell { width: 16%; }
 .skeleton::after { content: ""; position: absolute; inset: 0; border-radius: 10px; background: linear-gradient(90deg, var(--chip), var(--chip-hi), var(--chip)); background-size: 200% 100%; }
 
 /* ---------- small screens: the section links become a floating dock ---------- */
-@media (max-width: 1080px) { .updated { display: none; } }
+/* the bar sheds width in steps so it never runs past its right edge: the "updated" note, then short range labels, then the name beside the logo */
+@media (max-width: 1220px) { .updated { display: none; } }
+@media (min-width: 901px) and (max-width: 1120px) { .seg .lg { display: none; } .seg .sm { display: inline; } }
+@media (min-width: 901px) and (max-width: 1000px) {
+  .dock a { padding: 6px 8px; }
+  .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 @media (max-width: 900px) {
   .top { grid-template-columns: 1fr; }
   /* no glass on the bar here: a blurred backdrop would trap the fixed dock inside it */
@@ -405,6 +415,10 @@ table.fixed.wide th.barcell { width: 16%; }
         <svg class="i t-dark" viewBox="0 0 24 24"><path d="M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500z"/></svg>
       </button>
       <button class="icon-btn" id="palette" type="button" aria-label="Change the background colours" title="Change the background colours"><span class="swatch"></span></button>
+      <a class="icon-btn out" id="signout" href="/cdn-cgi/access/logout" aria-label="Sign out" title="Sign out">
+        <svg class="i" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+        <span class="ask"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out?</span>
+      </a>
     </div>
     <div class="seg" id="range" role="group" aria-label="Time range">
       <i class="thumb"></i>
