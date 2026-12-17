@@ -92,7 +92,8 @@ A private NextDNS-style page for your Gateway DNS traffic, served by its own Wor
 - queries and block rate over time, and the busiest hours of the day and week in your own time zone;
 - top resolved and blocked domains and top sites, with site icons;
 - what the lookups were for: categories (social, video, ads and tracking, and so on, from a built-in list of well-known sites), the apps Cloudflare recognised, and the share going to Google, Apple, Meta, Amazon and Microsoft;
-- the rules that acted, devices (Gateway DNS locations), encryption, source countries and the countries your sites are hosted in.
+- the rules that acted, devices (Gateway DNS locations), encryption, source countries and the countries your sites are hosted in;
+- a moving world map of where your lookups lead: a line from the country each query came from to the country of the first address in its answer, with blocked queries shown where they started. The same map runs faintly behind the page.
 
 It covers the last 24 hours, 7, 14 or 30 days. Cloudflare keeps these logs for 31 days, so ranges up to 14 days are compared with the period before them and 30 days is not.
 
@@ -102,6 +103,8 @@ The page follows your system's light or dark setting; the buttons in its top bar
 - One Cloudflare GraphQL Analytics request loads every number on the page. The answer is reused for 5 minutes, well inside Cloudflare's limit of 300 GraphQL requests per 5 minutes.
 - Nothing is stored: the numbers always come from Cloudflare's own logs.
 - Site icons come from DuckDuckGo's icon service through the Worker, so DuckDuckGo sees site names but not your address. A site without an icon shows its first letter.
+- The map is drawn from `dashboard/geo.js`, a 6 KB file of land dots and country positions made from Natural Earth data by `dashboard/make-geo.mjs`. It is country-level: the logs name countries, not cities, and an address's country is where it is registered, so sites on worldwide networks often show as the United States.
+- The icon in the browser tab is drawn by the page: its orange arc is the share of queries blocked.
 - d3 is downloaded from npm at deploy time, checked against a pinned hash and served by the Worker, so the page loads nothing from other sites.
 - It runs on the Workers free plan.
 

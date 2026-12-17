@@ -69,6 +69,7 @@ code=$(cf PUT "$API" "$TMP/put.json" \
     -F "worker.js=@$DIR/worker.js;type=application/javascript+module;filename=worker.js" \
     -F "index.html=@$DIR/index.html;type=text/plain;filename=index.html" \
     -F "app.js.txt=@$DIR/app.js;type=text/plain;filename=app.js.txt" \
+    -F "geo.js.txt=@$DIR/geo.js;type=text/plain;filename=geo.js.txt" \
     -F "d3.js.txt=@$TMP/package/dist/d3.min.js;type=text/plain;filename=d3.js.txt")
 ok "$code" "$TMP/put.json" || fail "Worker upload" "$code" "$TMP/put.json"
 
@@ -98,7 +99,7 @@ ok "$code" "$TMP/sub.json" || fail "Setting the workers.dev address" "$code" "$T
 # logs of a public repository are public.
 cf GET "$BASE/accounts/${ACCOUNT_ID}/workers/domains?service=${NAME}" "$TMP/domains.json" >/dev/null
 domains=$(jq -r '[.result[]?] | length' "$TMP/domains.json" 2>/dev/null || echo 0)
-echo "Deployed $NAME: $(cat "$DIR/worker.js" "$DIR/index.html" "$DIR/app.js" | sha256sum | cut -c1-16) (custom domains: $domains, workers.dev: $([ "$want" = true ] && echo on || echo off))"
+echo "Deployed $NAME: $(cat "$DIR/worker.js" "$DIR/index.html" "$DIR/app.js" "$DIR/geo.js" | sha256sum | cut -c1-16) (custom domains: $domains, workers.dev: $([ "$want" = true ] && echo on || echo off))"
 [ "$domains" != 0 ] || [ "$want" = true ] || echo "::warning::$NAME has no address: add a custom domain, or set WORKERS_DEV=true (README, \"DNS dashboard\")."
 
 code=$(cf GET "$API/secrets" "$TMP/secrets.json")

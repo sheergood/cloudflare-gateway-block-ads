@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <title>DNS analytics</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%23338ced' stroke-width='5'/%3E%3Cpath d='M16 3a13 13 0 0 1 12.4 9' fill='none' stroke='%23f47230' stroke-width='5'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c5cff'/%3E%3Cstop offset='1' stop-color='%2322c7ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='25' fill='none' stroke='%23338ced' stroke-width='9'/%3E%3Cpath d='M32 7a25 25 0 0 1 23.8 17.300' fill='none' stroke='%23f47230' stroke-width='9' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='11' fill='url(%23g)'/%3E%3C/svg%3E">
 <script src="/boot.js"></script>
 <style>
 /* ---------- tokens. Series colours (--s*) and the blue ramp (--q*) are data colours and stay the
@@ -69,6 +69,7 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .aurora .b1 { --c: var(--a1); left: -18vmax; top: -24vmax; }
 .aurora .b2 { --c: var(--a2); right: -22vmax; top: -6vmax; }
 .aurora .b3 { --c: var(--a3); left: 18vmax; bottom: -34vmax; }
+.aurora canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .aurora .b4 { --c: var(--a2); width: 34vmax; height: 34vmax; left: 0; top: 0; opacity: calc(var(--blob) * 0.55); transform: translate3d(calc(var(--px, 50vw) - 17vmax), calc(var(--py, 30vh) - 17vmax), 0); }
 
 /* ---------- glass ---------- */
@@ -92,7 +93,13 @@ h3, .label { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); 
 .wrap { max-width: 1220px; margin: 0 auto; padding: 14px 16px 56px; display: flex; flex-direction: column; gap: 26px; }
 .topbar { position: sticky; top: 10px; z-index: 20; border-radius: 999px; padding: 8px 10px 8px 16px; display: flex; align-items: center; gap: 12px; }
 .brand { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
-.brand svg { width: 26px; height: 26px; flex: none; }
+.brand svg { width: 32px; height: 32px; flex: none; overflow: visible; }
+.logo .sat { transform: translate(14.5px, 0); }
+.logo .sat.two { transform: translate(-14.5px, 0); }
+@supports (offset-path: path("M0 0")) {
+  .logo .sat, .logo .sat.two { transform: none; offset-path: path("M14.5 0A14.5 5.22 0 1 1 -14.5 0A14.5 5.22 0 1 1 14.5 0"); offset-rotate: 0deg; offset-distance: 0%; }
+  .logo .sat.two { offset-distance: 50%; }
+}
 .brand span { background: linear-gradient(90deg, var(--a1), var(--a2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .dock { position: relative; display: flex; gap: 2px; margin: 0 auto; padding: 3px; border-radius: 999px; background: var(--chip); }
 .dock a { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 13px; white-space: nowrap; transition: color 0.25s; }
@@ -133,6 +140,9 @@ main { display: flex; flex-direction: column; gap: 34px; transition: opacity 0.3
 .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; padding: 26px; overflow: hidden; }
 .hero::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0.5;
   background: radial-gradient(90% 120% at 0% 0%, color-mix(in srgb, var(--a1) 26%, transparent), transparent 60%), radial-gradient(70% 110% at 100% 100%, color-mix(in srgb, var(--a3) 22%, transparent), transparent 58%); }
+/* the world map again, behind the headline number; it fades out towards the text */
+.hero > canvas.backdrop { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.3), #000 60%); mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.3), #000 60%); }
 .eyebrow { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .live { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
 .hero-num { font-size: clamp(3rem, 8.6vw, 5.2rem); font-weight: 680; line-height: 1; letter-spacing: -0.04em; margin-top: 12px; min-height: 1em; }
@@ -259,6 +269,16 @@ table.fixed.wide th.barcell { width: 16%; }
 .split i.dark { color: #0b0b0b; }
 .split i:hover { filter: brightness(1.14); }
 
+/* ---------- the map of where lookups lead ---------- */
+.map-card { grid-column: 1 / -1; }
+.map { margin: 0 -12px; }
+.map canvas { display: block; width: 100%; height: auto; aspect-ratio: 2.2846; touch-action: pan-y; }
+.key.ring { width: 11px; height: 11px; border-radius: 50%; background: none !important; border: 2px dashed var(--s2); }
+.routes { display: flex; flex-wrap: wrap; gap: 6px; }
+.route { display: inline-flex; align-items: baseline; gap: 8px; padding: 5px 11px; border-radius: 999px; background: var(--chip); font-size: 12.5px; white-space: nowrap; }
+.route b { font-weight: 650; font-variant-numeric: tabular-nums; }
+.route span { color: var(--muted); }
+
 .foot summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .foot ul { margin: 8px 0 0; padding-left: 1.2em; font-size: 12px; color: var(--muted); line-height: 1.65; }
 .skeleton { position: relative; color: transparent !important; }
@@ -288,6 +308,7 @@ table.fixed.wide th.barcell { width: 16%; }
   .seg .lg { display: none; } .seg .sm { display: inline; }
   .band-head p { display: none; }
   .heat { gap: 2px; } .heat .cell { border-radius: 3px; }
+  .map { margin: 0 -14px; } .route:nth-child(n+5) { display: none; }
 }
 
 /* ---------- motion ---------- */
@@ -299,6 +320,13 @@ table.fixed.wide th.barcell { width: 16%; }
   .card { transition: transform 0.45s var(--ease), box-shadow 0.45s var(--ease); }
   .cols > .card:hover, .kpis > .card:hover, .facts > .card:hover { transform: translateY(-4px); box-shadow: 0 2px 4px rgba(0, 0, 0, 0.06), 0 30px 60px -26px rgba(0, 0, 0, 0.55), inset 0 1px 0 var(--shine); }
   .thumb { transition: left 0.45s var(--spring), width 0.45s var(--spring); }
+  /* the logo: the globe turns, and two dots circle it, dimming as they pass behind */
+  .logo .turn { animation: turn 3.4s linear infinite; }
+  @supports (offset-path: path("M0 0")) {
+    .logo .sat { animation: orbit 7s linear infinite, behind 7s linear infinite; }
+    .logo .sat.two { animation-delay: -3.5s; }
+  }
+  .anim .route { animation: rise 0.55s var(--ease) both; animation-delay: calc(var(--i, 0) * 60ms + 200ms); }
   .live { animation: pulse 2s infinite; }
   .skeleton::after { animation: shimmer 1.4s linear infinite; }
   /* cards rise in as they scroll into view; what's inside plays once the card is in */
@@ -332,15 +360,30 @@ table.fixed.wide th.barcell { width: 16%; }
 @keyframes breathe { 50% { opacity: 0.55; } }
 @keyframes marquee { to { transform: translateX(-50%); } }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes orbit { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@keyframes turn { to { transform: translateX(-7px); } }
+@keyframes behind { 0%, 46% { opacity: 1; } 54%, 96% { opacity: 0.2; } 100% { opacity: 1; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
-<div class="aurora" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i></div>
+<div class="aurora" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i><canvas id="world-bg"></canvas></div>
 <div class="wrap" id="wrap">
   <header class="topbar glass">
     <h1 class="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--a1)"/><stop offset="1" stop-color="var(--a2)"/></linearGradient></defs><path d="M16 3l11 4v8c0 7-4.6 11.800-11 14C9.600 26.800 5 22 5 15V7z" fill="url(#lg)"/><path d="M11 16l3.500 3.500L21.500 12" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--a1)"/><stop offset="1" stop-color="var(--a2)"/></linearGradient><clipPath id="lc"><circle cx="16" cy="16" r="10"/></clipPath></defs>
+        <ellipse transform="translate(16 16) rotate(-24)" rx="14.500" ry="5.220" fill="none" stroke="var(--a2)" stroke-width="1.300" opacity="0.5"/>
+        <circle cx="16" cy="16" r="10" fill="url(#lg)"/>
+        <g clip-path="url(#lc)" fill="none" stroke="#fff" stroke-width="0.900" opacity="0.62">
+          <g class="turn"><ellipse cx="2" cy="16" rx="5" ry="10.500"/><ellipse cx="9" cy="16" rx="5" ry="10.500"/><ellipse cx="16" cy="16" rx="5" ry="10.500"/><ellipse cx="23" cy="16" rx="5" ry="10.500"/><ellipse cx="30" cy="16" rx="5" ry="10.500"/><ellipse cx="37" cy="16" rx="5" ry="10.500"/></g>
+          <path d="M6 16h20M7.500 11h17M7.500 21h17"/>
+        </g>
+        <g transform="translate(16 16) rotate(-24)">
+          <path d="M-14.500 0A14.500 5.220 0 0 0 14.500 0" fill="none" stroke="var(--a2)" stroke-width="1.300" opacity="0.9"/>
+          <circle class="sat" r="2.100" fill="#fff" stroke="var(--a1)" stroke-width="0.700"/><circle class="sat two" r="1.800" fill="var(--a3)"/>
+        </g>
+      </svg>
       <span>DNS analytics</span>
     </h1>
     <nav class="dock" id="dock" aria-label="Sections">
@@ -379,6 +422,7 @@ table.fixed.wide th.barcell { width: 16%; }
   <section class="band" id="overview" aria-label="Overview">
     <div class="top">
       <div class="card hero reveal">
+        <canvas class="backdrop" id="world-hero" aria-hidden="true"></canvas>
         <div>
           <p class="eyebrow"><span class="live"></span>Live from Cloudflare Gateway · <span data-text="window">last 7 days</span></p>
           <div class="hero-num skeleton" id="hero-total">0</div>
@@ -529,6 +573,12 @@ table.fixed.wide th.barcell { width: 16%; }
   <section class="band" id="network" aria-labelledby="h-network">
     <header class="band-head"><b>04</b><h2 id="h-network">Network</h2><p>Your devices, your rules and where it all goes</p></header>
     <div class="cols">
+      <div class="card reveal map-card">
+        <div class="card-head"><h3>Where your lookups lead</h3><div class="legend"><span class="item"><i class="key" style="background: var(--s1)"></i>Answered</span><span class="item"><i class="key ring"></i>Blocked</span></div></div>
+        <p class="note" id="map-note">Each line runs from the country a query came from to the country of the first address in its answer. Blocked queries never leave, so they ripple where they started. The logs name countries, not cities, so every line ends at the middle of a country.</p>
+        <div class="map"><canvas id="world" role="img" aria-label="World map of where your lookups lead"></canvas></div>
+        <div class="routes" id="routes"></div>
+      </div>
       <div class="card reveal">
         <div class="card-head"><h3>Devices</h3><div class="legend"><span class="item"><i class="key" style="background: var(--s1)"></i>Allowed</span><span class="item"><i class="key" style="background: var(--s2)"></i>Blocked</span></div></div>
         <p class="note">Each Gateway DNS location, which is how your devices are told apart.</p>
@@ -569,10 +619,12 @@ table.fixed.wide th.barcell { width: 16%; }
       <li>Blocked means a Gateway rule blocked the query. Allowed covers queries no rule matched and queries an allow rule let through.</li>
       <li>Sites are grouped by their last two labels, or three for endings such as co.in. Categories and big tech shares use fixed lists of well-known domains, so lesser-known ones count as Other.</li>
       <li>Times of day use your browser's time zone. Cloudflare counts by whole hours in UTC, so in a half-hour zone each hour is shifted by 30 minutes.</li>
+      <li>The map and the hosting table go by the country an address is registered in. Sites on worldwide networks often show as the United States even when a server near you answers.</li>
       <li>Site icons come from DuckDuckGo's icon service through this dashboard, so DuckDuckGo sees site names but not your address. A site without one shows its first letter.</li>
     </ul>
   </details>
 </div>
+<script src="/geo.js"></script>
 <script src="/d3.js"></script>
 <script src="/app.js"></script>
 </body>

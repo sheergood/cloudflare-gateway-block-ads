@@ -33,6 +33,7 @@
     const seq = ++state.seq;
     state.loading = true;
     $("refresh").classList.add("spin");
+    playIcon(1500);
     // First load shows placeholders; later loads keep the last picture, dimmed, until the new numbers arrive
     if (!state.data) skeleton(true); else $("wrap").classList.add("loading");
     try {
@@ -125,6 +126,7 @@
     if (next) root.dataset.theme = next; else delete root.dataset.theme;
     store.set("dns-theme", next);
     labelTheme();
+    relay();
   });
   $("palette").addEventListener("click", () => {
     const next = AURORAS[(AURORAS.indexOf(root.dataset.aurora || "aurora") + 1) % AURORAS.length];
@@ -134,7 +136,7 @@
   labelTheme();
 
   const stale = () => !document.hidden && !state.loading && state.at && Date.now() - state.at > REFRESH_MS;
-  setInterval(() => { stamp(); if (stale()) load(false); }, 1000);
+  setInterval(() => { stamp(); if (!tab.timer && state.data && motion()) drawIcon(); if (stale()) load(false); }, 1000);
   document.addEventListener("visibilitychange", () => { if (stale()) load(false); });
 
   // ------------------------------------------------------------------ page motion
@@ -204,14 +206,17 @@
     tip.style.transform = `translate(${Math.max(4, x)}px, ${Math.max(4, y)}px)`;
   }
   const hideTip = () => { tip.hidden = true; };
-  // content: () => [title, rows], read when the pointer arrives
+  // content: () => [title, rows], read when the pointer arrives. A finger lifts as soon as it has
+  // tapped, so on a touch screen the tooltip stays until the next tap or a scroll.
+  const leave = (event) => { if (event.pointerType !== "touch") hideTip(); };
   function hover(node, content) {
     const show = (event) => showTip(event, ...content());
     node.addEventListener("pointermove", show);
     node.addEventListener("pointerdown", show);
-    node.addEventListener("pointerleave", hideTip);
+    node.addEventListener("pointerleave", leave);
   }
   addEventListener("scroll", hideTip, { passive: true });
+  document.addEventListener("pointerdown", hideTip, true);
 
   // ------------------------------------------------------------------ numbers
 
@@ -469,6 +474,8 @@
   const flag = (cc) => (/^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) : "");
   const country = (cc) => { let n = null; try { n = regions && /^[A-Z]{2}$/.test(cc) ? regions.of(cc) : null; } catch (e) { n = null; } return (flag(cc) + " " + (n || cc)).trim(); };
   // Each company keeps its colour whatever its rank; Others is grey.
+  const placeName = (cc) => { try { return (regions && /^[A-Z]{2}$/.test(cc) && regions.of(cc)) || cc; } catch (e) { return cc; } };
+
   const COMPANIES = ["Google", "Apple", "Meta", "Amazon", "Microsoft"];
   const companyColor = (c) => (COMPANIES.includes(c) ? S[COMPANIES.indexOf(c)] : "var(--sm)");
   // Where to find the icon of an app Cloudflare names
@@ -597,6 +604,277 @@
     requestAnimationFrame(() => box.querySelectorAll("i").forEach((seg) => { seg.textContent = seg.clientWidth >= 48 ? seg.dataset.label : ""; }));
   }
 
+  // ------------------------------------------------------------------ world map
+
+  // The same picture three times: faint behind the whole page, behind the headline number, and
+  // in the Network card with names and a tooltip. The dots and the country positions come from /geo.js as fractions of the map, so
+  // drawing is plain scaling. Lines are curves on the flat map, not real great circles.
+  const GEO = window.GEO && window.GEO.at ? window.GEO : null;
+  const TAU = Math.PI * 2;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const world = { maps: [], arcs: [], nodes: [], hot: null, raf: 0, last: 0, ink: null, land: null, busiest: 1, reach: 1 };
+
+  function readInk() {
+    const css = getComputedStyle(root), v = (name) => css.getPropertyValue(name).trim();
+    world.ink = { fg: v("--fg"), allowed: v("--s1"), blocked: v("--s2"), ring: v("--ring"), dark: css.colorScheme.includes("dark") };
+  }
+  // Routes and countries from the data. Countries the map has no position for are left off it.
+  function plotRoutes(d) {
+    const nodes = new Map();
+    const node = (cc) => { if (!nodes.has(cc)) nodes.set(cc, { cc, at: GEO.at[cc], got: 0, local: 0, abroad: 0, blocked: 0, from: [] }); return nodes.get(cc); };
+    const arcs = [];
+    for (const r of d.routes || []) {
+      if (!GEO.at[r.from] || !GEO.at[r.to] || !(r.queries > 0)) continue;
+      const a = node(r.from), b = node(r.to);
+      b.got += r.queries;
+      b.from.push(r);
+      if (r.from === r.to) a.local += r.queries; else { a.abroad += r.queries; arcs.push({ from: a, to: b, queries: r.queries }); }
+    }
+    for (const s of d.stopped || []) if (GEO.at[s.country] && s.queries > 0) node(s.country).blocked += s.queries;
+    const top = d3.max(arcs, (a) => a.queries) || 1;
+    arcs.forEach((a, i) => { a.w = Math.sqrt(a.queries / top); a.phase = (i * 0.618) % 1; });
+    world.arcs = arcs.slice(0, 28);
+    world.nodes = [...nodes.values()];
+    world.nodes.forEach((n) => { n.home = n.local + n.abroad + n.blocked > 0; });
+    world.busiest = d3.max(world.nodes, (n) => n.got) || 1;
+    world.reach = d3.max(world.nodes, (n) => Math.max(n.local, n.blocked)) || 1;
+  }
+  // Sizes one map to its box and works out where everything lands. The whole world shows when
+  // the box is wide enough; a narrow one fills its height and centres on where the traffic is.
+  function lay(m) {
+    const box = m.canvas.getBoundingClientRect(), w = Math.round(box.width), h = Math.round(box.height);
+    if (!w || !h || !world.ink) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    Object.assign(m, { w, h, dpr });
+    m.canvas.width = Math.round(w * dpr); m.canvas.height = Math.round(h * dpr);
+    m.mw = Math.max(w, h * m.fill * GEO.ratio);
+    m.mh = m.mw / GEO.ratio;
+    const home = world.nodes.filter((n) => n.home).sort((a, b) => b.abroad + b.local - a.abroad - a.local)[0];
+    const far = world.arcs[0];
+    const centre = !home ? 500 : w < m.mw * 0.8 || !far ? home.at[0] : (far.from.at[0] + far.to.at[0]) / 2;
+    // behind text, a cropped map keeps the home country off to the right, clear of the words
+    m.ox = clamp(w * (m.ambient && w < m.mw ? 0.7 : 0.5) - centre / 1000 * m.mw, w - m.mw, 0);
+    m.oy = (h - m.mh) / 2;
+    m.unit = clamp(m.mw / 1100, 0.6, 1.15);
+    const spot = (at) => [m.ox + at[0] / 1000 * m.mw, m.oy + at[1] / 1000 * m.mh];
+
+    // the land, drawn once and reused every frame
+    const layer = m.land || (m.land = document.createElement("canvas"));
+    layer.width = m.canvas.width; layer.height = m.canvas.height;
+    const g = layer.getContext("2d"), gap = m.mw / (GEO.cols + 0.5), skip = gap < 4.2 ? 2 : 1, dot = clamp(gap * skip * 0.17, 0.7, 1.7);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = world.ink.fg;
+    g.globalAlpha = m.dots;
+    g.beginPath();
+    for (let r = 0; r < GEO.rows; r += skip) for (let c = 0; c < GEO.cols; c += skip) {
+      const bit = r * GEO.cols + c;
+      if (!(world.land[bit >> 3] >> (bit & 7) & 1)) continue;
+      const x = m.ox + (c + 0.5 + ((r / skip) % 2) * skip / 2) * gap, y = m.oy + (r + 0.5) / GEO.rows * m.mh;
+      if (x < -2 || x > w + 2 || y < -2 || y > h + 2) continue;
+      g.moveTo(x + dot, y); g.arc(x, y, dot, 0, TAU);
+    }
+    g.fill();
+
+    m.spots = world.nodes.map((n) => { const [x, y] = spot(n.at); return { n, x, y, r: (n.got ? 2.6 + 5.4 * Math.sqrt(n.got / world.busiest) : 3) * m.unit }; });
+    // each line bows towards the top of the map, more the further it goes
+    m.paths = world.arcs.map((a) => {
+      const [x0, y0] = spot(a.from.at), [x1, y1] = spot(a.to.at), len = Math.hypot(x1 - x0, y1 - y0) || 1;
+      let nx = (y1 - y0) / len, ny = -(x1 - x0) / len;
+      if (ny > 0 || (ny === 0 && nx > 0)) { nx = -nx; ny = -ny; }
+      const lift = Math.min(len * 0.3, m.mh * 0.34);
+      return { a, x0, y0, x1, y1, len, cx: (x0 + x1) / 2 + nx * lift, cy: (y0 + y1) / 2 + ny * lift };
+    });
+    // names for the busiest countries, skipping any that would sit on top of another
+    m.labels = [];
+    if (!m.ambient) {
+      const x = m.ctx, short = w < 560, most = short ? 5 : 10, taken = [];
+      x.font = "600 11px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+      for (const s of m.spots.slice().sort((a, b) => b.n.home - a.n.home || b.n.got - a.n.got)) {
+        if (m.labels.length >= most) break;
+        const text = short ? s.n.cc : placeName(s.n.cc), tw = x.measureText(text).width;
+        const left = s.x + s.r + 6 + tw > w - 4, lx = left ? s.x - s.r - 6 - tw : s.x + s.r + 6;
+        const rect = [lx - 3, s.y - 9, lx + tw + 3, s.y + 9];
+        if (rect[0] < 2 || rect[1] < 2 || rect[3] > h - 2 || taken.some((t) => rect[0] < t[2] && rect[2] > t[0] && rect[1] < t[3] && rect[3] > t[1])) continue;
+        taken.push(rect);
+        m.labels.push({ text, x: lx, y: s.y, cc: s.n.cc });
+      }
+    }
+  }
+  function drawMap(m, t) {
+    if (!m.land) return;
+    const x = m.ctx, ink = world.ink, still = !motion(), hot = m.ambient ? null : world.hot;
+    const circle = (cx, cy, r) => { x.beginPath(); x.arc(cx, cy, r, 0, TAU); };
+    x.setTransform(m.dpr, 0, 0, m.dpr, 0, 0);
+    x.clearRect(0, 0, m.w, m.h);
+    x.globalAlpha = 1;
+    x.drawImage(m.land, 0, 0, m.w, m.h);
+    x.lineCap = "round";
+
+    x.strokeStyle = ink.allowed;
+    for (const p of m.paths) {
+      const lit = hot ? (p.a.from.cc === hot || p.a.to.cc === hot) : null;
+      x.globalAlpha = lit === false ? 0.07 : clamp((m.ambient ? 0.12 : 0.16) + 0.24 * p.a.w + (lit ? 0.3 : 0), 0, 1);
+      x.lineWidth = (0.8 + 1.5 * p.a.w) * m.unit;
+      x.beginPath(); x.moveTo(p.x0, p.y0); x.quadraticCurveTo(p.cx, p.cy, p.x1, p.y1); x.stroke();
+    }
+    // lights travelling along each line; busier routes carry more of them
+    if (!still) for (const p of m.paths) {
+      if (hot && p.a.from.cc !== hot && p.a.to.cc !== hot) continue;
+      const count = 1 + Math.round(2 * p.a.w), period = 2.4 + p.len / m.mw * 5, size = (1.5 + 1.3 * p.a.w) * m.unit;
+      for (let j = 0; j < count; j++) {
+        const u = (t / period + p.a.phase + j / count) % 1, fade = Math.sin(Math.PI * u) ** 0.6;
+        for (let k = 9; k >= 0; k--) {
+          const v = u - k * 0.013;
+          if (v < 0) continue;
+          const q = 1 - v, px = q * q * p.x0 + 2 * q * v * p.cx + v * v * p.x1, py = q * q * p.y0 + 2 * q * v * p.cy + v * v * p.y1;
+          x.fillStyle = ink.allowed;
+          x.globalAlpha = fade * (1 - k / 10) ** 2 * 0.9;
+          circle(px, py, size * (1 - k / 15)); x.fill();
+          if (k) continue;
+          x.globalAlpha = fade * 0.16; circle(px, py, size * 3.2); x.fill();
+          if (ink.dark) { x.fillStyle = "#fff"; x.globalAlpha = fade * 0.9; circle(px, py, size * 0.45); x.fill(); }
+        }
+      }
+    }
+    for (const s of m.spots) {
+      const n = s.n, dim = hot && hot !== n.cc && !m.paths.some((p) => (p.a.from.cc === hot && p.a.to === n) || (p.a.to.cc === hot && p.a.from === n));
+      // at home: a solid ripple for lookups answered inside the country, a dashed one for blocked ones
+      for (const [amount, colour, dash, shift] of [[n.local, ink.allowed, [], 0], [n.blocked, ink.blocked, [3 * m.unit, 3.5 * m.unit], 0.5]]) {
+        if (!amount) continue;
+        const far = s.r + (9 + 20 * Math.sqrt(amount / world.reach)) * m.unit;
+        x.strokeStyle = colour; x.setLineDash(dash); x.lineWidth = (dash.length ? 2 : 1.6) * m.unit;
+        for (const off of still ? [1] : [0, 0.5]) {
+          const u = still ? (dash.length ? 1 : 0.6) : (t / 3.2 + off + shift / 2) % 1;
+          x.globalAlpha = (still ? 0.6 : (1 - u) ** 1.4 * 0.85) * (dim ? 0.3 : 1);
+          circle(s.x, s.y, s.r + (far - s.r) * u); x.stroke();
+        }
+        x.setLineDash([]);
+      }
+      x.globalAlpha = dim ? 0.3 : m.ambient ? 0.6 : 1;
+      if (!m.ambient) { x.fillStyle = ink.ring; circle(s.x, s.y, s.r + 2); x.fill(); }
+      x.fillStyle = ink.allowed; circle(s.x, s.y, s.r); x.fill();
+      if (n.home && !m.ambient) { x.fillStyle = "#fff"; circle(s.x, s.y, Math.max(1.2, s.r * 0.38)); x.fill(); }
+      if (hot === n.cc) { x.strokeStyle = ink.fg; x.lineWidth = 1.5; circle(s.x, s.y, s.r + 4.5); x.stroke(); }
+    }
+    if (m.labels.length) {
+      x.font = "600 11px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+      x.textBaseline = "middle"; x.lineJoin = "round";
+      for (const l of m.labels) {
+        x.globalAlpha = hot && hot !== l.cc ? 0.45 : 0.9;
+        x.strokeStyle = ink.ring; x.lineWidth = 3.5; x.strokeText(l.text, l.x, l.y);
+        x.fillStyle = ink.fg; x.fillText(l.text, l.x, l.y);
+      }
+    }
+    x.globalAlpha = 1;
+  }
+  // One clock for both maps, about 30 pictures a second. It stops while the tab is hidden, skips
+  // the card while it's off screen, and draws a single still picture when motion is turned off.
+  function frame(now) {
+    world.raf = 0;
+    if (document.hidden) return;
+    if (now - world.last >= 32) { world.last = now; for (const m of world.maps) if (m.seen) drawMap(m, now / 1000); }
+    if (motion()) world.raf = requestAnimationFrame(frame);
+  }
+  function wake() { world.last = 0; if (!world.raf) world.raf = requestAnimationFrame(frame); }
+  function relay() { readInk(); world.maps.forEach(lay); wake(); }
+  // fill: how much of the box's height the map takes when the box is too narrow for the whole world.
+  // dots: how strong the land is drawn. The page's own map is always on; the others only while in view.
+  function addMap(canvas, ambient, fill, dots, always) {
+    const m = { canvas, ctx: canvas.getContext("2d"), ambient, fill, dots, seen: always, land: null, spots: [], paths: [], labels: [] };
+    world.maps.push(m);
+    new ResizeObserver(() => { lay(m); wake(); }).observe(canvas);
+    if (!always && "IntersectionObserver" in window) new IntersectionObserver((entries) => { m.seen = entries[0].isIntersecting; if (m.seen) wake(); }, { rootMargin: "80px" }).observe(canvas);
+    else m.seen = true;
+    return m;
+  }
+  function mapTip(n) {
+    const rows = [];
+    if (n.got) rows.push({ label: "Lookups that led here", value: fmt(n.got), color: ALLOWED });
+    if (n.home) {
+      if (n.local) rows.push({ label: "Answered in this country", value: fmt(n.local) });
+      if (n.abroad) rows.push({ label: "Answered abroad", value: fmt(n.abroad) });
+      rows.push({ label: "Blocked", value: fmt(n.blocked), color: BLOCKED });
+    } else n.from.slice(0, 3).forEach((r) => rows.push({ label: "From " + placeName(r.from), value: fmt(r.queries) }));
+    return [country(n.cc), rows];
+  }
+  function drawMapCard(d) {
+    const shown = (d.routes || []).filter((r) => GEO && GEO.at[r.from] && GEO.at[r.to]);
+    const chips = (d.routes || []).slice(0, 6).map((r, i) => {
+      const chip = el("span", "route");
+      chip.style.setProperty("--i", i);
+      chip.append(el("span", null, r.from === r.to ? "Within " + country(r.from) : country(r.from) + " → " + country(r.to)), el("b", null, fmt(r.queries)), el("span", null, pct(r.share_pct)));
+      return chip;
+    });
+    $("routes").classList.toggle("anim", firstPlay("routes"));
+    $("routes").replaceChildren(...(chips.length ? chips : [el("span", "empty", "No query got an address back in this period, so there are no routes to draw.")]));
+    const abroad = shown.filter((r) => r.from !== r.to)[0];
+    $("world").setAttribute("aria-label", !shown.length ? "World map with no routes in this period"
+      : "World map of where your lookups lead: " + shown.length + " routes" + (abroad ? ", the busiest abroad from " + placeName(abroad.from) + " to " + placeName(abroad.to) + " with " + fmt(abroad.queries) + " queries" : "") + ". The tables below list every country.");
+  }
+  if (GEO) {
+    world.land = Uint8Array.from(atob(GEO.land), (c) => c.charCodeAt(0));
+    readInk();
+    addMap($("world-bg"), true, 0.62, 0.15, true);
+    addMap($("world-hero"), true, 0.72, 0.2, false);
+    const card = addMap($("world"), false, 1, 0.22, false);
+    const point = (event) => {
+      const box = card.canvas.getBoundingClientRect(), px = event.clientX - box.left, py = event.clientY - box.top;
+      let best = null, near = 22;
+      for (const s of card.spots) { const dist = Math.hypot(s.x - px, s.y - py) - s.r; if (dist < near) { near = dist; best = s; } }
+      if (best) showTip(event, ...mapTip(best.n)); else hideTip();
+      card.canvas.style.cursor = best ? "pointer" : "";
+      if ((best ? best.n.cc : null) !== world.hot) { world.hot = best ? best.n.cc : null; wake(); }
+    };
+    card.canvas.addEventListener("pointermove", point);
+    card.canvas.addEventListener("pointerdown", point);
+    const calm = () => { if (world.hot) { world.hot = null; wake(); } };
+    card.canvas.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") { hideTip(); calm(); } });
+    document.addEventListener("pointerdown", calm, true);
+    addEventListener("scroll", calm, { passive: true });
+    document.addEventListener("visibilitychange", wake);
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", relay);
+    window.matchMedia("(prefers-reduced-motion: no-preference)").addEventListener("change", wake);
+  }
+
+  // ------------------------------------------------------------------ tab icon
+
+  // The icon in the browser tab is a small gauge: the orange part of the ring is the share of
+  // queries blocked, and a dot steps round it once a second like a clock hand. It turns smoothly
+  // while numbers load and for a moment after. Browsers that ignore a changing icon keep the
+  // still one from the page.
+  const tab = { link: document.querySelector('link[rel="icon"]'), canvas: document.createElement("canvas"), timer: 0, until: 0, from: 0 };
+  tab.canvas.width = tab.canvas.height = 64;
+  function drawIcon() {
+    const x = tab.canvas.getContext("2d"), now = performance.now(), t = now / 1000;
+    if (!x || !tab.link) return;
+    const share = state.data ? num(state.data.summary.blocked_pct) : null;
+    const grown = clamp((now - tab.from) / 900, 0, 1), eased = 1 - (1 - grown) ** 3;
+    x.clearRect(0, 0, 64, 64);
+    x.lineWidth = 9; x.lineCap = "round";
+    x.strokeStyle = "#338ced"; x.beginPath(); x.arc(32, 32, 25, 0, TAU); x.stroke();
+    const waiting = state.loading || share == null;
+    const start = -Math.PI / 2 + (waiting ? t * 5 : 0), sweep = waiting ? TAU * 0.22 : TAU * clamp(share, 2, 98) / 100 * eased;
+    x.strokeStyle = "#f47230"; x.beginPath(); x.arc(32, 32, 25, start, start + Math.max(0.01, sweep)); x.stroke();
+    const fill = x.createLinearGradient(21, 21, 43, 43);
+    fill.addColorStop(0, "#7c5cff"); fill.addColorStop(1, "#22c7ee");
+    x.fillStyle = fill; x.beginPath(); x.arc(32, 32, 11 + (waiting ? Math.sin(t * 6) : 0), 0, TAU); x.fill();
+    if (motion()) {
+      const turn = (now < tab.until ? t / 1.6 : Math.floor(t) / 24) * TAU - Math.PI / 2;
+      x.fillStyle = "#fff"; x.strokeStyle = "#101632"; x.lineWidth = 3;
+      x.beginPath(); x.arc(32 + 25 * Math.cos(turn), 32 + 25 * Math.sin(turn), 6, 0, TAU); x.fill(); x.stroke();
+    }
+    try { tab.link.href = tab.canvas.toDataURL("image/png"); } catch (e) { /* the still icon stays */ }
+  }
+  // Smooth for a few seconds (while loading, and when new numbers land), then back to one step a second.
+  function playIcon(ms) {
+    tab.until = performance.now() + ms;
+    if (tab.timer || !motion()) { drawIcon(); return; }
+    tab.timer = setInterval(() => {
+      drawIcon();
+      if (performance.now() > tab.until && !state.loading) { clearInterval(tab.timer); tab.timer = 0; }
+    }, 100);
+  }
+
   // ------------------------------------------------------------------ render
 
   function render() {
@@ -640,6 +918,10 @@
     table("t-reasons", d.reasons, [{ field: "rule", cls: "name" }, { node: (r) => tag(r.action, r.action === "Blocked" ? BLOCKED : ALLOWED) }, { field: "queries", cls: "num", show: fmt }], { empty: "No rule acted in this period." });
     table("t-protocols", d.protocols, [{ cls: "name", name: (r) => [glyph(r.encrypted ? "Locked" : "Open"), r.protocol, r.encrypted ? "Encrypted" : "Not encrypted"] }, { bar: one(ALLOWED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }]);
     table("t-hosted", d.hosted_in || [], [{ field: "country", cls: "name", show: country }, { bar: one(ALLOWED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }], { limit: 6 });
+    if (GEO) { plotRoutes(d); world.maps.forEach(lay); wake(); }
+    drawMapCard(d);
+    tab.from = performance.now();
+    playIcon(3000);
     table("t-countries", d.countries, [{ field: "country", cls: "name", show: country }, { bar: one(ALLOWED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }]);
   }
 
