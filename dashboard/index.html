@@ -2,260 +2,573 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <title>DNS analytics</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%233b82f6' stroke-width='5'/%3E%3Cpath d='M16 3a13 13 0 0 1 12.4 9' fill='none' stroke='%23ef4444' stroke-width='5'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%23338ced' stroke-width='5'/%3E%3Cpath d='M16 3a13 13 0 0 1 12.4 9' fill='none' stroke='%23f47230' stroke-width='5'/%3E%3C/svg%3E">
+<script src="/boot.js"></script>
 <style>
+/* ---------- tokens. Series colours (--s*) and the blue ramp (--q*) are data colours and stay the
+   same in every aurora palette; --a* only colour the background and the page chrome. ---------- */
 :root {
-  color-scheme: light dark;
-  --bg: #f4f5f8; --panel: #ffffff; --fg: #141821; --muted: #667085; --line: #e4e7ec;
-  --ok: #16a34a; --bad: #dc2626;
-  --c0: #3b82f6; --c1: #ef4444; --c2: #10b981; --c3: #f59e0b; --c4: #8b5cf6; --c5: #06b6d4; --cm: #a3aab8;
-  --grid: #eceef2; --axis: #c3c8d2; --popover: #ffffff; --shadow: 0 10px 30px -10px rgba(16, 24, 40, 0.25);
-  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --serif: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-  --radius: 16px; --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  color-scheme: light;
+  --bg: #e9edf7; --fg: #131a2c; --muted: #566076; --faint: #7a8499;
+  --glass: rgba(255, 255, 255, 0.52); --glass-hi: rgba(255, 255, 255, 0.72); --pop: rgba(255, 255, 255, 0.9);
+  --edge: rgba(255, 255, 255, 0.75); --shine: rgba(255, 255, 255, 0.9); --line: rgba(19, 26, 44, 0.09);
+  --chip: rgba(19, 26, 44, 0.055); --chip-hi: rgba(19, 26, 44, 0.1);
+  --grid: rgba(19, 26, 44, 0.08); --axis: rgba(19, 26, 44, 0.3); --ring: #f3f5fb;
+  --card-shadow: 0 1px 2px rgba(30, 41, 90, 0.05), 0 18px 44px -22px rgba(30, 41, 90, 0.32);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --sm: #a3aab8;
+  --q0: rgba(19, 26, 44, 0.06); --q1: #cce3fd; --q2: #84b9f3; --q3: #338ced; --q4: #1b64be; --q5: #0e3d7e;
+  --good: #0aac23; --blob: 0.62;
+  --a1: #7c5cff; --a2: #22c7ee; --a3: #f472b6;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --r: 22px; --ease: cubic-bezier(0.22, 1, 0.36, 1); --spring: cubic-bezier(0.34, 1.4, 0.64, 1);
 }
+:root[data-aurora="sunset"] { --a1: #ff6b4a; --a2: #ffb23f; --a3: #c94fc4; }
+:root[data-aurora="ocean"]  { --a1: #2f6bff; --a2: #0fc4d8; --a3: #34d399; }
+:root[data-aurora="forest"] { --a1: #10b981; --a2: #a8dc3c; --a3: #0ea5e9; }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d0f14; --panel: #161a22; --fg: #e8eaf0; --muted: #98a2b3; --line: #252b36;
-    --ok: #4ade80; --bad: #f87171;
-    --c0: #60a5fa; --c1: #f87171; --c2: #34d399; --c3: #fbbf24; --c4: #a78bfa; --c5: #22d3ee; --cm: #5b6474;
-    --grid: #222834; --axis: #3a4250; --popover: #1d222c; --shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.7);
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #070a16; --fg: #eef1f9; --muted: #a3acc2; --faint: #7d879e;
+    --glass: rgba(20, 25, 46, 0.5); --glass-hi: rgba(34, 41, 72, 0.52); --pop: rgba(24, 29, 52, 0.92);
+    --edge: rgba(255, 255, 255, 0.1); --shine: rgba(255, 255, 255, 0.14); --line: rgba(255, 255, 255, 0.09);
+    --chip: rgba(255, 255, 255, 0.07); --chip-hi: rgba(255, 255, 255, 0.13);
+    --grid: rgba(255, 255, 255, 0.08); --axis: rgba(255, 255, 255, 0.3); --ring: #151a2c;
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 24px 50px -24px rgba(0, 0, 0, 0.75);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --sm: #5b6474;
+    --q0: rgba(255, 255, 255, 0.06); --q1: #0e3d7e; --q2: #1b64be; --q3: #338ced; --q4: #84b9f3; --q5: #cce3fd;
+    --blob: 0.5;
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #070a16; --fg: #eef1f9; --muted: #a3acc2; --faint: #7d879e;
+  --glass: rgba(20, 25, 46, 0.5); --glass-hi: rgba(34, 41, 72, 0.52); --pop: rgba(24, 29, 52, 0.92);
+  --edge: rgba(255, 255, 255, 0.1); --shine: rgba(255, 255, 255, 0.14); --line: rgba(255, 255, 255, 0.09);
+  --chip: rgba(255, 255, 255, 0.07); --chip-hi: rgba(255, 255, 255, 0.13);
+  --grid: rgba(255, 255, 255, 0.08); --axis: rgba(255, 255, 255, 0.3); --ring: #151a2c;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 24px 50px -24px rgba(0, 0, 0, 0.75);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --sm: #5b6474;
+  --q0: rgba(255, 255, 255, 0.06); --q1: #0e3d7e; --q2: #1b64be; --q3: #338ced; --q4: #84b9f3; --q5: #cce3fd;
+  --blob: 0.5;
+}
+
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--sans);
-  background-image: radial-gradient(60rem 30rem at 0% -10%, color-mix(in srgb, var(--c0) 10%, transparent), transparent 70%),
-                    radial-gradient(50rem 30rem at 100% 0%, color-mix(in srgb, var(--c1) 8%, transparent), transparent 70%);
-  background-repeat: no-repeat; min-height: 100vh; }
-.wrap { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; display: flex; flex-direction: column; gap: 20px; }
-.head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-.title { font: 400 30px/1.1 var(--serif); margin: 0; background: linear-gradient(90deg, var(--c0), var(--c1)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.head-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); }
-.seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; padding: 6px 14px; border-radius: 999px; cursor: pointer; }
-.seg button.on { background: var(--fg); color: var(--bg); }
-.icon-btn { border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 999px; width: 34px; height: 34px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
-.icon-btn svg { width: 16px; height: 16px; }
-.icon-btn.spin svg { animation: spin 0.9s linear infinite; }
-.banner { border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--line)); background: color-mix(in srgb, var(--bad) 8%, var(--panel)); color: var(--fg); border-radius: 12px; padding: 12px 14px; }
-.card { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
-.card h2, .label { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center;
-  background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--c0) 14%, transparent), transparent 60%),
-              radial-gradient(90% 120% at 100% 100%, color-mix(in srgb, var(--c1) 16%, transparent), transparent 55%), var(--panel); }
-@media (max-width: 560px) { .hero { grid-template-columns: 1fr; justify-items: start; } }
-.eyebrow { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
-.live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
-.hero-num { font: 400 clamp(2.6rem, 8vw, 4.4rem)/1 var(--serif); font-variant-numeric: tabular-nums; margin-top: 10px; min-height: 1em; }
-.hero-cap { margin: 4px 0 14px; color: var(--muted); }
-.lede { margin: 0; color: var(--muted); line-height: 1.6; max-width: 48ch; }
-.lede b { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.ring { position: relative; width: 172px; height: 172px; }
-.ring svg { display: block; width: 100%; height: 100%; }
-.ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
-.ring-center b { font: 400 2.1rem var(--serif); font-variant-numeric: tabular-nums; }
-.ring-center span { font-size: 12px; color: var(--muted); }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
-.kpi-value { font: 400 30px/1.1 var(--serif); font-variant-numeric: tabular-nums; min-height: 1.1em; }
-.kpi-sub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.spark { position: relative; height: 46px; margin: 2px -20px -20px; }
-.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 96px; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--sans); min-height: 100vh; overflow-x: hidden; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--a1); outline-offset: 2px; }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* ---------- the aurora behind the glass ---------- */
+.aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.aurora i { position: absolute; width: 62vmax; height: 62vmax; border-radius: 50%; opacity: var(--blob); will-change: transform;
+  background: radial-gradient(circle at center, var(--c) 0%, color-mix(in srgb, var(--c) 35%, transparent) 38%, transparent 68%); }
+.aurora .b1 { --c: var(--a1); left: -18vmax; top: -24vmax; }
+.aurora .b2 { --c: var(--a2); right: -22vmax; top: -6vmax; }
+.aurora .b3 { --c: var(--a3); left: 18vmax; bottom: -34vmax; }
+.aurora .b4 { --c: var(--a2); width: 34vmax; height: 34vmax; left: 0; top: 0; opacity: calc(var(--blob) * 0.55); transform: translate3d(calc(var(--px, 50vw) - 17vmax), calc(var(--py, 30vh) - 17vmax), 0); }
+
+/* ---------- glass ---------- */
+.glass, .card { position: relative; background: linear-gradient(180deg, var(--glass-hi), var(--glass)); border: 1px solid var(--edge);
+  -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: var(--card-shadow), inset 0 1px 0 var(--shine); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass, .card { background: color-mix(in srgb, var(--ring) 94%, transparent); }
+}
+.card { border-radius: var(--r); padding: 20px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+/* a soft light that follows the pointer across a card */
+.card::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity 0.35s;
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 0%), color-mix(in srgb, var(--a2) 22%, transparent), transparent 62%); }
+.card > * { position: relative; }
+@media (hover: hover) { .card:hover::before { opacity: 1; } }
+h3, .label { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; }
 .note { margin: 0; font-size: 12px; color: var(--muted); }
-.legend { display: flex; gap: 6px; flex-wrap: wrap; }
-.legend button { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; color: var(--fg); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-height: 26px; }
+
+/* ---------- top bar ---------- */
+.wrap { max-width: 1220px; margin: 0 auto; padding: 14px 16px 56px; display: flex; flex-direction: column; gap: 26px; }
+.topbar { position: sticky; top: 10px; z-index: 20; border-radius: 999px; padding: 8px 10px 8px 16px; display: flex; align-items: center; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+.brand svg { width: 26px; height: 26px; flex: none; }
+.brand span { background: linear-gradient(90deg, var(--a1), var(--a2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.dock { position: relative; display: flex; gap: 2px; margin: 0 auto; padding: 3px; border-radius: 999px; background: var(--chip); }
+.dock a { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 13px; white-space: nowrap; transition: color 0.25s; }
+.dock a svg { display: none; }
+.dock a[aria-current="true"] { color: var(--fg); }
+.thumb { position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 999px; background: var(--pop); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), inset 0 1px 0 var(--shine); }
+.tools { display: flex; align-items: center; gap: 8px; }
+.updated { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.seg { position: relative; display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: var(--chip); }
+.seg button { position: relative; z-index: 1; border: 0; background: none; color: var(--muted); font-size: 13px; padding: 6px 12px; border-radius: 999px; cursor: pointer; white-space: nowrap; transition: color 0.25s; }
+.seg button.on { color: var(--fg); font-weight: 600; }
+.seg .sm { display: none; }
+.icon-btn { position: relative; border: 0; background: var(--chip); color: var(--muted); border-radius: 50%; width: 34px; height: 34px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex: none; transition: background 0.2s, color 0.2s, transform 0.3s var(--spring); }
+.icon-btn:hover { background: var(--chip-hi); color: var(--fg); }
+.icon-btn:active { transform: scale(0.9); }
+.icon-btn.spin svg.i { animation: spin 0.9s linear infinite; }
+.icon-btn .count { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
+.icon-btn .count circle { fill: none; stroke: var(--a1); stroke-width: 2; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 1s linear; }
+.swatch { width: 16px; height: 16px; border-radius: 50%; background: conic-gradient(from 210deg, var(--a1), var(--a2), var(--a3), var(--a1)); box-shadow: inset 0 0 0 1.5px var(--shine); }
+#theme svg { display: none; }
+:root:not([data-theme]) #theme .t-auto, :root[data-theme="light"] #theme .t-light, :root[data-theme="dark"] #theme .t-dark { display: block; }
+
+.banner { border-radius: 16px; padding: 12px 16px; border: 1px solid color-mix(in srgb, #dc3c3d 45%, transparent); background: color-mix(in srgb, #dc3c3d 12%, var(--glass)); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+
+/* ---------- sections ---------- */
+main { display: flex; flex-direction: column; gap: 34px; transition: opacity 0.3s; }
+.wrap.loading main { opacity: 0.55; }
+.band { display: flex; flex-direction: column; gap: 16px; scroll-margin-top: 96px; }
+.band-head { display: flex; align-items: baseline; gap: 12px; padding: 0 6px; }
+.band-head b { font-size: 12px; font-weight: 600; color: var(--faint); font-variant-numeric: tabular-nums; letter-spacing: 0.08em; }
+.band-head h2 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
+.band-head p { margin: 0; color: var(--muted); font-size: 13px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 16px; align-items: start; }
+.cols.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); }
+
+/* ---------- overview ---------- */
+.top { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 16px; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; padding: 26px; overflow: hidden; }
+.hero::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0.5;
+  background: radial-gradient(90% 120% at 0% 0%, color-mix(in srgb, var(--a1) 26%, transparent), transparent 60%), radial-gradient(70% 110% at 100% 100%, color-mix(in srgb, var(--a3) 22%, transparent), transparent 58%); }
+.eyebrow { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.live { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
+.hero-num { font-size: clamp(3rem, 8.6vw, 5.2rem); font-weight: 680; line-height: 1; letter-spacing: -0.04em; margin-top: 12px; min-height: 1em; }
+.hero-cap { margin: 6px 0 14px; color: var(--muted); font-size: 15px; }
+.lede { margin: 0; color: var(--muted); line-height: 1.6; max-width: 50ch; }
+.lede b { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
+.meter { position: relative; width: 176px; height: 176px; }
+.meter svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
+.meter circle { fill: none; stroke-width: 13; }
+.meter .track { stroke: color-mix(in srgb, var(--s2) 20%, transparent); }
+.meter .val { stroke: var(--s2); stroke-linecap: round; stroke-dasharray: 0 100; filter: drop-shadow(0 0 10px color-mix(in srgb, var(--s2) 55%, transparent)); transition: stroke-dasharray 1.4s var(--ease); }
+.meter-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.meter-center b { font-size: 2.1rem; font-weight: 650; letter-spacing: -0.03em; }
+.meter-center span { font-size: 12px; color: var(--muted); }
+
+.now-num { font-size: 34px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.1; min-height: 1.1em; }
+.now-sub { font-size: 12px; color: var(--muted); }
+.pulse { display: flex; align-items: flex-end; gap: 4px; height: 74px; }
+.pulse .col { flex: 1 1 0; max-width: 24px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; cursor: default; }
+.pulse .col i { display: block; min-height: 0; border-radius: 0; transform-origin: bottom; }
+.pulse .col i:first-child { border-radius: 4px 4px 0 0; }
+.pulse .col .a { background: var(--s1); } .pulse .col .b { background: var(--s2); }
+.pulse .col.none::after { content: ""; display: block; height: 2px; border-radius: 1px; background: var(--chip-hi); }
+.pulse .col:hover, .pulse .col.hot { filter: brightness(1.18); }
+.axis-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.ticker { position: relative; overflow: hidden; margin: 0 -20px -4px; padding: 0 20px;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+.ticker-track { display: flex; gap: 8px; width: max-content; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 5px; border-radius: 999px; background: var(--chip); font-size: 12px; white-space: nowrap; }
+.pill.plain { padding-left: 10px; }
+.key { display: inline-block; width: 12px; height: 3px; border-radius: 2px; flex: none; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+.kpi { overflow: hidden; }
+.kpi-value { font-size: 32px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.1; min-height: 1.1em; }
+.kpi-sub { font-size: 12px; color: var(--muted); min-height: 2.9em; }
+.stack { display: flex; margin-top: auto; padding-left: 6px; }
+.stack .fav { margin-left: -6px; box-shadow: 0 0 0 2px var(--ring); background: var(--ring); }
+.gauge { margin-top: auto; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--s1) 20%, transparent); overflow: hidden; }
+.gauge i { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--s1); transition: width 1.4s var(--ease); }
+.spark { position: relative; height: 46px; margin: -2px -20px -20px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+.fact { flex-direction: row; align-items: center; gap: 14px; padding: 16px 18px; }
+.fact-icon { width: 40px; height: 40px; border-radius: 13px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, var(--a1), var(--a2)); box-shadow: 0 8px 18px -8px var(--a1), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+.fact-icon svg.i { width: 20px; height: 20px; }
+.fact-body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.fact-value { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fact-sub { font-size: 12px; color: var(--muted); }
+
+/* ---------- charts ---------- */
+.legend { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.legend button, .legend span.item { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); background: var(--chip); border: 0; border-radius: 999px; padding: 5px 10px; }
+.legend button { cursor: pointer; transition: opacity 0.2s, background 0.2s; }
+.legend button:hover { background: var(--chip-hi); }
 .legend button[aria-pressed="false"] { opacity: 0.45; }
-.sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
-.chart { position: relative; min-height: 260px; }
+.legend span.item { background: none; padding: 0 4px; color: var(--muted); }
+.chart { position: relative; min-height: 270px; }
 .chart.short { min-height: 200px; }
 .chart svg, .spark svg { display: block; width: 100%; overflow: visible; }
-.chart .tick text { fill: var(--muted); font-size: 12px; font-family: var(--sans); }
+.chart .tick text { fill: var(--muted); font-size: 12px; font-family: var(--sans); font-variant-numeric: tabular-nums; }
 .chart .domain { display: none; }
-.grid line { stroke: var(--grid); stroke-dasharray: 2 4; }
-.ref line { stroke: var(--axis); stroke-dasharray: 5 4; }
-.ref text { fill: var(--muted); font-size: 12px; font-family: var(--sans); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+.grid line { stroke: var(--grid); }
+.ref line { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.ref text { fill: var(--muted); font-size: 12px; font-family: var(--sans); paint-order: stroke; stroke: var(--ring); stroke-width: 4px; stroke-linejoin: round; }
 .cross { stroke: var(--axis); }
-.tip { position: absolute; pointer-events: none; background: var(--popover); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 10px; padding: 8px 10px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; z-index: 3; }
-.tip-t { color: var(--muted); margin-bottom: 4px; }
-.tip-r { display: flex; align-items: center; gap: 6px; }
-.tip-r b { margin-left: auto; padding-left: 12px; font-weight: 600; }
-.grid-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 16px; align-items: start; }
+.tip { position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; background: var(--pop); border: 1px solid var(--edge); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  box-shadow: 0 14px 34px -12px rgba(0, 0, 0, 0.45), inset 0 1px 0 var(--shine); border-radius: 12px; padding: 8px 11px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; max-width: 92vw; }
+.tip-t { color: var(--muted); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; }
+.tip-r { display: flex; align-items: center; gap: 7px; color: var(--muted); }
+.tip-r b { margin-left: auto; padding-left: 14px; font-weight: 650; color: var(--fg); }
+.text-btn { background: none; border: 0; padding: 0; color: var(--muted); font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.text-btn:hover { color: var(--fg); }
+.scroll { max-height: 300px; overflow: auto; border-top: 1px solid var(--line); padding-top: 8px; }
+
+.heat { display: grid; grid-template-columns: auto repeat(24, minmax(0, 1fr)); gap: 3px; align-items: center; }
+.heat .rl { font-size: 11px; color: var(--muted); padding-right: 6px; white-space: nowrap; }
+.heat .hl { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; grid-column: span 3; padding-top: 2px; }
+.heat .cell { aspect-ratio: 1; min-height: 12px; max-height: 26px; width: 100%; border-radius: 5px; background: var(--q0); transition: transform 0.18s var(--spring), box-shadow 0.18s; }
+.heat .cell[data-l="1"] { background: var(--q1); } .heat .cell[data-l="2"] { background: var(--q2); } .heat .cell[data-l="3"] { background: var(--q3); }
+.heat .cell[data-l="4"] { background: var(--q4); } .heat .cell[data-l="5"] { background: var(--q5); }
+.heat .cell:hover { transform: scale(1.35); box-shadow: 0 0 0 2px var(--ring), 0 6px 14px -4px rgba(0, 0, 0, 0.5); z-index: 2; position: relative; }
+.scale { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.scale i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
+
+/* ---------- tables ---------- */
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 0 6px; border-bottom: 1px solid var(--line); }
+th { text-align: left; font-size: 12px; font-weight: 600; color: var(--faint); padding: 0 0 7px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 7px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
 tr:last-child td { border-bottom: 0; }
+tbody tr { transition: background 0.2s; }
 .num { text-align: right; padding-left: 10px; white-space: nowrap; }
 .name { overflow-wrap: anywhere; padding-right: 10px; }
-table.domains { table-layout: fixed; }
-table.domains th.barcell { width: 24%; }
-table.domains th.num { width: 64px; }
-.site { min-width: 0; }
-.site > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 480px) { table.domains th.barcell { width: 16%; } table.domains th.num { width: 56px; } }
-table.domains.roots th.barcell { width: 14%; }
-.site { display: flex; align-items: center; gap: 10px; }
-.fav { position: relative; flex: none; width: 24px; height: 24px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--av); background: color-mix(in srgb, var(--av) 16%, transparent); overflow: hidden; }
-.fav img { position: absolute; inset: 3px; width: 18px; height: 18px; border-radius: 4px; background: var(--panel); object-fit: contain; }
+table.fixed { table-layout: fixed; }
+table.fixed th.barcell { width: 24%; }
+table.fixed th.num { width: 66px; }
+table.fixed.wide th.barcell { width: 16%; }
+@media (max-width: 480px) {
+  table { font-size: 13px; }
+  table.fixed th.barcell { width: 16%; } table.fixed th.num { width: 54px; } table.fixed.wide th.barcell { width: 11%; }
+  th { font-size: 11px; } .num { padding-left: 6px; }
+  .name { padding-right: 6px; } .card { padding: 18px 16px; } .spark { margin: -2px -16px -18px; } .ticker { margin: 0 -16px -4px; padding: 0 16px; }
+}
+.site { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.site > .txt { min-width: 0; display: flex; flex-direction: column; }
+.site .txt > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site .sub { font-size: 12px; color: var(--muted); }
+.fav { position: relative; flex: none; width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); background: var(--chip); overflow: hidden; }
+.fav img { position: absolute; inset: 4px; width: 18px; height: 18px; border-radius: 4px; object-fit: contain; }
+.fav.sm { width: 18px; height: 18px; border-radius: 6px; font-size: 9px; }
+.fav.sm img { inset: 2px; width: 14px; height: 14px; }
+.fav.icon { color: var(--fg); }
 .barcell { width: 28%; }
-.bar { height: 6px; border-radius: 3px; min-width: 2px; transform-origin: left center; }
+.bar { display: flex; gap: 2px; height: 8px; min-width: 2px; transform-origin: left center; }
+.bar i { display: block; height: 100%; min-width: 2px; }
+.bar i:last-child { border-radius: 0 4px 4px 0; }
 .card:not(.open) tr.more { display: none; }
-.toggle { align-self: flex-start; background: none; border: 0; padding: 0; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
 .empty { color: var(--muted); font-size: 12px; padding: 8px 0; }
-.donut { position: relative; height: 180px; }
-.donut svg { display: block; margin: 0 auto; height: 100%; }
+.tag { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; background: var(--chip); font-size: 12px; white-space: nowrap; }
+.tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.split { display: flex; gap: 2px; height: 28px; }
+.split i { display: flex; align-items: center; min-width: 3px; border-radius: 4px; padding: 0 7px; font-style: normal; font-size: 12px; font-weight: 600; color: #fff; overflow: hidden; white-space: nowrap; transform-origin: left center; transition: filter 0.2s; }
+.split i.dark { color: #0b0b0b; }
+.split i:hover { filter: brightness(1.14); }
+
 .foot summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.foot ul { margin: 8px 0 0; padding-left: 1.2em; font-size: 12px; color: var(--muted); line-height: 1.6; }
-.updated { font-size: 12px; color: var(--muted); }
+.foot ul { margin: 8px 0 0; padding-left: 1.2em; font-size: 12px; color: var(--muted); line-height: 1.65; }
 .skeleton { position: relative; color: transparent !important; }
 .skeleton > * { visibility: hidden; }
-.skeleton::after { content: ""; position: absolute; inset: 0; border-radius: 8px; background: linear-gradient(90deg, var(--grid), color-mix(in srgb, var(--grid) 40%, var(--panel)), var(--grid)); background-size: 200% 100%; }
+.skeleton::after { content: ""; position: absolute; inset: 0; border-radius: 10px; background: linear-gradient(90deg, var(--chip), var(--chip-hi), var(--chip)); background-size: 200% 100%; }
+
+/* ---------- small screens: the section links become a floating dock ---------- */
+@media (max-width: 1080px) { .updated { display: none; } }
+@media (max-width: 900px) {
+  .top { grid-template-columns: 1fr; }
+  /* no glass on the bar here: a blurred backdrop would trap the fixed dock inside it */
+  .topbar { position: static; flex-wrap: wrap; padding: 4px 2px; background: none; border: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .brand { flex: 1; }
+  .updated { display: inline; }
+  .dock { position: fixed; z-index: 30; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); margin: 0; padding: 5px;
+    background: linear-gradient(180deg, var(--glass-hi), var(--glass)); border: 1px solid var(--edge); -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%); box-shadow: var(--card-shadow), inset 0 1px 0 var(--shine); }
+  .dock a { flex-direction: column; gap: 2px; font-size: 10px; padding: 6px 11px; }
+  .dock a svg { display: block; width: 18px; height: 18px; }
+  .dock .thumb { top: 5px; bottom: 5px; }
+  .wrap { padding-bottom: 110px; }
+  .seg { order: 5; width: 100%; }
+  .seg button { flex: 1; }
+}
+@media (max-width: 560px) {
+  .hero { grid-template-columns: 1fr; justify-items: start; padding: 20px; }
+  .meter { width: 150px; height: 150px; }
+  .seg .lg { display: none; } .seg .sm { display: inline; }
+  .band-head p { display: none; }
+  .heat { gap: 2px; } .heat .cell { border-radius: 3px; }
+}
+
+/* ---------- motion ---------- */
 @media (prefers-reduced-motion: no-preference) {
-  .card { transition: transform 0.35s var(--ease), box-shadow 0.35s var(--ease); }
-  .grid-cards .card:hover, .kpis .card:hover { transform: translateY(-3px); box-shadow: var(--shadow); }
+  html { scroll-behavior: smooth; }
+  .aurora .b1 { animation: drift1 26s ease-in-out infinite alternate; }
+  .aurora .b2 { animation: drift2 32s ease-in-out infinite alternate; }
+  .aurora .b3 { animation: drift3 38s ease-in-out infinite alternate; }
+  .card { transition: transform 0.45s var(--ease), box-shadow 0.45s var(--ease); }
+  .cols > .card:hover, .kpis > .card:hover, .facts > .card:hover { transform: translateY(-4px); box-shadow: 0 2px 4px rgba(0, 0, 0, 0.06), 0 30px 60px -26px rgba(0, 0, 0, 0.55), inset 0 1px 0 var(--shine); }
+  .thumb { transition: left 0.45s var(--spring), width 0.45s var(--spring); }
   .live { animation: pulse 2s infinite; }
   .skeleton::after { animation: shimmer 1.4s linear infinite; }
-  .anim tr { animation: rise 0.5s var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
-  .anim .bar { animation: grow 0.9s var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms + 120ms); }
+  /* cards rise in as they scroll into view; what's inside plays once the card is in */
+  .js .reveal { opacity: 0; transform: translateY(22px) scale(0.985); transition: opacity 0.8s var(--ease), transform 0.8s var(--ease), box-shadow 0.45s var(--ease); transition-delay: calc(var(--d, 0) * 70ms); }
+  .js .reveal.in { opacity: 1; transform: none; }
+  .js .reveal.settled { transition-delay: 0s; }
+  .js .reveal:not(.in) .anim, .js .reveal:not(.in) .anim * { animation-play-state: paused !important; }
+  .anim tr { animation: rise 0.55s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms); }
+  .anim .bar { animation: grow 1s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms + 140ms); }
+  .anim .split i { animation: grow 0.9s var(--ease) both; animation-delay: calc(var(--i, 0) * 90ms); }
+  .anim .cell { animation: pop 0.5s var(--spring) both; animation-delay: calc(var(--i, 0) * 9ms); }
+  .anim .col i { animation: growY 0.8s var(--spring) both; animation-delay: calc(var(--i, 0) * 45ms); }
+  .anim path.line { stroke-dasharray: 1; animation: draw 1.7s var(--ease) both; }
+  .anim path.area { animation: fade 1.2s ease-out 0.5s both; }
+  .pulse .col:last-child i { animation: breathe 1.8s ease-in-out infinite; }
+  .ticker.run .ticker-track { animation: marquee var(--t, 30s) linear infinite; }
+  .ticker.run:hover .ticker-track { animation-play-state: paused; }
+  .fact-icon { transition: transform 0.5s var(--spring); }
+  .fact:hover .fact-icon { transform: rotate(-8deg) scale(1.1); }
 }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent); } 70% { box-shadow: 0 0 0 9px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
-@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes drift1 { to { transform: translate3d(16vmax, 10vmax, 0) scale(1.15); } }
+@keyframes drift2 { to { transform: translate3d(-14vmax, 16vmax, 0) scale(0.9); } }
+@keyframes drift3 { to { transform: translate3d(10vmax, -18vmax, 0) scale(1.2); } }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 60%, transparent); } 70% { box-shadow: 0 0 0 9px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes growY { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes pop { from { opacity: 0; transform: scale(0.3); } to { opacity: 1; transform: none; } }
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes breathe { 50% { opacity: 0.55; } }
+@keyframes marquee { to { transform: translateX(-50%); } }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header class="head">
-    <h1 class="title">DNS analytics</h1>
-    <div class="head-right">
+<div class="aurora" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i></div>
+<div class="wrap" id="wrap">
+  <header class="topbar glass">
+    <h1 class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--a1)"/><stop offset="1" stop-color="var(--a2)"/></linearGradient></defs><path d="M16 3l11 4v8c0 7-4.6 11.800-11 14C9.600 26.800 5 22 5 15V7z" fill="url(#lg)"/><path d="M11 16l3.500 3.500L21.500 12" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>DNS analytics</span>
+    </h1>
+    <nav class="dock" id="dock" aria-label="Sections">
+      <i class="thumb"></i>
+      <a href="#overview"><svg class="i" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"/></svg>Overview</a>
+      <a href="#activity"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Activity</a>
+      <a href="#sites"><svg class="i" viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Sites</a>
+      <a href="#categories"><svg class="i" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM17 14v6M14 17h6"/></svg>Categories</a>
+      <a href="#network"><svg class="i" viewBox="0 0 24 24"><path d="M3 5h12v9H3zM1 18h16M18 9h4v10h-4z"/></svg>Network</a>
+    </nav>
+    <div class="tools">
       <span class="updated" id="updated"></span>
       <button class="icon-btn" id="refresh" type="button" aria-label="Load new data" title="Load new data">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        <svg class="count" viewBox="0 0 34 34" aria-hidden="true"><circle id="countdown" cx="17" cy="17" r="15.900" pathLength="100"/></svg>
+        <svg class="i" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.640-6.360"/><path d="M21 3v6h-6"/></svg>
       </button>
-      <div class="seg" id="range" role="group" aria-label="Time range">
-        <button type="button" data-days="1">24 hours</button>
-        <button type="button" data-days="7">7 days</button>
-        <button type="button" data-days="14">14 days</button>
-      </div>
+      <button class="icon-btn" id="theme" type="button" aria-label="Theme: automatic" title="Theme: automatic">
+        <svg class="i t-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg>
+        <svg class="i t-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.900 4.900l1.400 1.400M17.700 17.700l1.400 1.400M2 12h2M20 12h2M4.900 19.100l1.400-1.400M17.700 6.300l1.400-1.400"/></svg>
+        <svg class="i t-dark" viewBox="0 0 24 24"><path d="M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500z"/></svg>
+      </button>
+      <button class="icon-btn" id="palette" type="button" aria-label="Change the background colours" title="Change the background colours"><span class="swatch"></span></button>
+    </div>
+    <div class="seg" id="range" role="group" aria-label="Time range">
+      <i class="thumb"></i>
+      <button type="button" data-days="1"><span class="lg">24 hours</span><span class="sm">24h</span></button>
+      <button type="button" data-days="7"><span class="lg">7 days</span><span class="sm">7d</span></button>
+      <button type="button" data-days="14"><span class="lg">14 days</span><span class="sm">14d</span></button>
+      <button type="button" data-days="30"><span class="lg">30 days</span><span class="sm">30d</span></button>
     </div>
   </header>
 
   <div class="banner" id="error" hidden></div>
 
-  <section class="card hero" id="overview">
-    <div>
-      <p class="eyebrow"><span class="live"></span>Live from Cloudflare Gateway · <span data-text="window">last 7 days</span></p>
-      <div class="hero-num skeleton" id="hero-total">0</div>
-      <p class="hero-cap">DNS queries from your devices</p>
-      <p class="lede">Gateway blocked <b id="lede-blocked">—</b> of them. The domain blocked most often was <b id="lede-top">—</b>.</p>
-    </div>
-    <div class="ring">
-      <svg id="ring" viewBox="-86 -86 172 172" role="img" aria-label="Share of queries blocked"></svg>
-      <div class="ring-center"><b id="ring-pct">—</b><span>blocked</span></div>
-    </div>
-  </section>
-
-  <section class="kpis">
-    <div class="card">
-      <p class="label">Blocked queries</p>
-      <div class="kpi-value skeleton" id="k-blocked">0</div>
-      <div class="kpi-sub"><span id="k-prevpct">—</span> blocked in the <span data-text="prevwindow">previous 7 days</span></div>
-      <div class="spark" id="spark-blocked"></div>
-    </div>
-    <div class="card">
-      <p class="label">Change in queries</p>
-      <div class="kpi-value skeleton" id="k-qchg">0</div>
-      <div class="kpi-sub">vs the <span data-text="prevwindow">previous 7 days</span> (<span id="k-prevq">—</span> queries)</div>
-      <div class="spark" id="spark-total"></div>
-    </div>
-    <div class="card">
-      <p class="label">Allowed by your rules</p>
-      <div class="kpi-value skeleton" id="k-rule">0</div>
-      <div class="kpi-sub">Queries let through by an allow rule, such as your Whitelist</div>
-    </div>
-    <div class="card">
-      <p class="label">Encrypted</p>
-      <div class="kpi-value skeleton" id="k-enc">0</div>
-      <div class="kpi-sub">Sent over DNS-over-HTTPS or DNS-over-TLS</div>
-    </div>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <h2>Queries over time</h2>
-      <div class="legend" aria-label="Show or hide a line">
-        <button type="button" data-series="allowed" aria-pressed="true"><i class="sw" style="background: var(--c0)"></i>Allowed</button>
-        <button type="button" data-series="blocked" aria-pressed="true"><i class="sw" style="background: var(--c1)"></i>Blocked</button>
+  <main>
+  <section class="band" id="overview" aria-label="Overview">
+    <div class="top">
+      <div class="card hero reveal">
+        <div>
+          <p class="eyebrow"><span class="live"></span>Live from Cloudflare Gateway · <span data-text="window">last 7 days</span></p>
+          <div class="hero-num skeleton" id="hero-total">0</div>
+          <p class="hero-cap">DNS queries from your devices</p>
+          <p class="lede">Gateway blocked <b id="lede-blocked">—</b> of them. The domain blocked most often was <b id="lede-top">—</b>.</p>
+        </div>
+        <div class="meter">
+          <svg id="meter" viewBox="0 0 120 120" role="img" aria-label="Share of queries blocked"><circle class="track" cx="60" cy="60" r="52"/><circle class="val" id="meter-val" cx="60" cy="60" r="52" pathLength="100"/></svg>
+          <div class="meter-center"><b id="meter-pct">—</b><span>blocked</span></div>
+        </div>
+      </div>
+      <div class="card reveal" style="--d: 1">
+        <div class="card-head">
+          <h3>Last 60 minutes</h3>
+          <div class="legend"><span class="item"><i class="key" style="background: var(--s1)"></i>Allowed</span><span class="item"><i class="key" style="background: var(--s2)"></i>Blocked</span></div>
+        </div>
+        <div><div class="now-num skeleton" id="now-total">0</div><div class="now-sub"><span id="now-blocked">—</span> blocked · every bar is 5 minutes</div></div>
+        <div class="pulse" id="pulse" role="img" aria-label="Queries in the last hour, in 5-minute steps"></div>
+        <div class="axis-row"><span id="pulse-from"></span><span>now</span></div>
+        <p class="label">Just blocked</p>
+        <div class="ticker" id="ticker"><div class="ticker-track" id="ticker-track"></div></div>
       </div>
     </div>
-    <div class="chart skeleton" id="timeline"></div>
-  </section>
 
-  <section class="card">
-    <div class="card-head">
-      <h2>Block rate over time</h2>
-      <span class="note">Share of queries blocked in each period; the dashed line is the average.</span>
+    <div class="kpis">
+      <div class="card kpi reveal">
+        <p class="label">Blocked queries</p>
+        <div class="kpi-value skeleton" id="k-blocked">0</div>
+        <div class="kpi-sub" id="k-blocked-sub"></div>
+        <div class="spark" id="spark-blocked"></div>
+      </div>
+      <div class="card kpi reveal" style="--d: 1">
+        <p class="label">Queries vs the period before</p>
+        <div class="kpi-value skeleton" id="k-qchg">0</div>
+        <div class="kpi-sub" id="k-qchg-sub"></div>
+        <div class="spark" id="spark-total"></div>
+      </div>
+      <div class="card kpi reveal" style="--d: 2">
+        <p class="label">Sites contacted</p>
+        <div class="kpi-value skeleton" id="k-sites">0</div>
+        <div class="kpi-sub" id="k-sites-sub"></div>
+        <div class="stack" id="k-sites-icons" aria-hidden="true"></div>
+      </div>
+      <div class="card kpi reveal" style="--d: 3">
+        <p class="label">Encrypted</p>
+        <div class="kpi-value skeleton" id="k-enc">0</div>
+        <div class="kpi-sub">Sent over DNS-over-HTTPS or DNS-over-TLS, so your network can't read them</div>
+        <div class="gauge" aria-hidden="true"><i id="k-enc-bar"></i></div>
+      </div>
     </div>
-    <div class="chart short skeleton" id="rate"></div>
+
+    <div class="facts">
+      <div class="card fact reveal">
+        <span class="fact-icon"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+        <div class="fact-body"><span class="label">Busiest hour</span><span class="fact-value" id="f-hour">—</span><span class="fact-sub" id="f-hour-sub"></span></div>
+      </div>
+      <div class="card fact reveal" style="--d: 1">
+        <span class="fact-icon"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg></span>
+        <div class="fact-body"><span class="label" id="f-day-label">Busiest day</span><span class="fact-value" id="f-day">—</span><span class="fact-sub" id="f-day-sub"></span></div>
+      </div>
+      <div class="card fact reveal" style="--d: 2">
+        <span class="fact-icon"><svg class="i" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/></svg></span>
+        <div class="fact-body"><span class="label">Most used app</span><span class="fact-value" id="f-app">—</span><span class="fact-sub" id="f-app-sub"></span></div>
+      </div>
+      <div class="card fact reveal" style="--d: 3">
+        <span class="fact-icon"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.400 8.200-8 9.500C7.400 20.200 4 17 4 12V6zM9 9l6 6M15 9l-6 6"/></svg></span>
+        <div class="fact-body"><span class="label">Most blocked site</span><span class="fact-value" id="f-site">—</span><span class="fact-sub" id="f-site-sub"></span></div>
+      </div>
+    </div>
   </section>
 
-  <div class="grid-cards">
-    <section class="card">
-      <h2>Top resolved domains</h2>
-      <div class="table-wrap"><table class="domains"><thead><tr><th>Domain</th><th class="barcell"></th><th class="num">Queries</th></tr></thead><tbody id="t-allowed"></tbody></table></div>
-      <button class="toggle" type="button" hidden>Show more</button>
-    </section>
-    <section class="card">
-      <h2>Top blocked domains</h2>
-      <div class="table-wrap"><table class="domains"><thead><tr><th>Domain</th><th class="barcell"></th><th class="num">Queries</th></tr></thead><tbody id="t-blocked"></tbody></table></div>
-      <button class="toggle" type="button" hidden>Show more</button>
-    </section>
-    <section class="card">
-      <h2>Top root domains</h2>
-      <p class="note">Subdomains grouped under their site, so ads.example.com and www.example.com count as example.com.</p>
-      <div class="table-wrap"><table class="domains roots"><thead><tr><th>Root domain</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Blocked</th></tr></thead><tbody id="t-roots"></tbody></table></div>
-      <button class="toggle" type="button" hidden>Show more</button>
-    </section>
-    <section class="card">
-      <h2>GAFAM share</h2>
+  <section class="band" id="activity" aria-labelledby="h-activity">
+    <header class="band-head"><b>01</b><h2 id="h-activity">Activity</h2><p>How much your devices asked, and when</p></header>
+    <div class="card reveal">
+      <div class="card-head">
+        <h3>Queries over time</h3>
+        <div class="legend" aria-label="Show or hide a line">
+          <button type="button" data-series="allowed" aria-pressed="true"><i class="key" style="background: var(--s1)"></i>Allowed</button>
+          <button type="button" data-series="blocked" aria-pressed="true"><i class="key" style="background: var(--s2)"></i>Blocked</button>
+          <button class="text-btn" id="table-toggle" type="button" aria-expanded="false" aria-controls="timeline-table">Show as a table</button>
+        </div>
+      </div>
+      <div class="chart skeleton" id="timeline"></div>
+      <div class="scroll" id="timeline-table" hidden><table><thead><tr><th>Period starting</th><th class="num">Allowed</th><th class="num">Blocked</th><th class="num">Blocked share</th></tr></thead><tbody id="t-timeline"></tbody></table></div>
+    </div>
+    <div class="cols two">
+      <div class="card reveal">
+        <div class="card-head"><h3>Block rate over time</h3></div>
+        <p class="note">Share of queries blocked in each period. The dashed line is the average.</p>
+        <div class="chart short skeleton" id="rate"></div>
+      </div>
+      <div class="card reveal" style="--d: 1">
+        <div class="card-head">
+          <h3 id="heat-title">Busiest times of the week</h3>
+          <span class="scale">Fewer <i style="background: var(--q1)"></i><i style="background: var(--q2)"></i><i style="background: var(--q3)"></i><i style="background: var(--q4)"></i><i style="background: var(--q5)"></i> More</span>
+        </div>
+        <p class="note" id="heat-note">Average queries in each hour, in your own time zone.</p>
+        <div class="heat" id="heat" role="img" aria-label="Queries by hour of the day"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="sites" aria-labelledby="h-sites">
+    <header class="band-head"><b>02</b><h2 id="h-sites">Sites</h2><p>What was looked up most, and what was stopped</p></header>
+    <div class="cols">
+      <div class="card reveal">
+        <h3>Top resolved domains</h3>
+        <div class="table-wrap"><table class="fixed"><thead><tr><th>Domain</th><th class="barcell"></th><th class="num">Queries</th></tr></thead><tbody id="t-allowed"></tbody></table></div>
+        <button class="text-btn toggle" type="button" hidden>Show more</button>
+      </div>
+      <div class="card reveal" style="--d: 1">
+        <h3>Top blocked domains</h3>
+        <div class="table-wrap"><table class="fixed"><thead><tr><th>Domain</th><th class="barcell"></th><th class="num">Queries</th></tr></thead><tbody id="t-blocked"></tbody></table></div>
+        <button class="text-btn toggle" type="button" hidden>Show more</button>
+      </div>
+      <div class="card reveal" style="--d: 2">
+        <div class="card-head"><h3>Top sites</h3><div class="legend"><span class="item"><i class="key" style="background: var(--s1)"></i>Allowed</span><span class="item"><i class="key" style="background: var(--s2)"></i>Blocked</span></div></div>
+        <p class="note">Subdomains grouped under their site, so ads.example.com and www.example.com count as example.com.</p>
+        <div class="table-wrap"><table class="fixed wide"><thead><tr><th>Site</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Blocked</th></tr></thead><tbody id="t-roots"></tbody></table></div>
+        <button class="text-btn toggle" type="button" hidden>Show more</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="categories" aria-labelledby="h-categories">
+    <header class="band-head"><b>03</b><h2 id="h-categories">Categories</h2><p>What all those lookups were for</p></header>
+    <div class="cols two">
+      <div class="card reveal">
+        <div class="card-head"><h3>By category</h3><div class="legend"><span class="item"><i class="key" style="background: var(--s1)"></i>Allowed</span><span class="item"><i class="key" style="background: var(--s2)"></i>Blocked</span></div></div>
+        <p class="note">Sites sorted by what they're for, from a built-in list of well-known sites. Anything not on the list is Other.</p>
+        <div class="table-wrap"><table class="fixed wide"><thead><tr><th>Category</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-categories"></tbody></table></div>
+      </div>
+      <div class="card reveal" style="--d: 1">
+        <div class="card-head"><h3>Apps</h3><div class="legend"><span class="item"><i class="key" style="background: var(--s1)"></i>Allowed</span><span class="item"><i class="key" style="background: var(--s2)"></i>Blocked</span></div></div>
+        <p class="note">Apps Cloudflare recognised from the names looked up. Share is of all queries.</p>
+        <div class="table-wrap"><table class="fixed wide"><thead><tr><th>App</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-apps"></tbody></table></div>
+        <button class="text-btn toggle" type="button" hidden>Show more</button>
+      </div>
+    </div>
+    <div class="card reveal">
+      <h3>Big tech share</h3>
       <p class="note">Queries to domains owned by Google, Apple, Meta, Amazon and Microsoft.</p>
-      <div class="donut" id="gafam-donut"></div>
-      <div class="table-wrap"><table><thead><tr><th>Company</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-gafam"></tbody></table></div>
-    </section>
-    <section class="card">
-      <h2>Rules that acted</h2>
-      <p class="note">Gateway rules that blocked or allowed a query. Queries no rule matched are left out.</p>
-      <div class="table-wrap"><table><thead><tr><th>Rule</th><th>Action</th><th class="num">Queries</th></tr></thead><tbody id="t-reasons"></tbody></table></div>
-    </section>
-    <section class="card">
-      <h2>Devices</h2>
-      <p class="note">Each Gateway DNS location, which is how your devices are told apart.</p>
-      <div class="table-wrap"><table><thead><tr><th>Device</th><th>Protocol</th><th class="num">Queries</th><th class="num">Blocked</th></tr></thead><tbody id="t-devices"></tbody></table></div>
-    </section>
-    <section class="card">
-      <h2>Encryption</h2>
-      <div class="table-wrap"><table><thead><tr><th>Protocol</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-protocols"></tbody></table></div>
-    </section>
-    <section class="card">
-      <h2>Where queries came from</h2>
-      <p class="note">Country of the network that sent each query, not where the site is hosted.</p>
-      <div class="table-wrap"><table><thead><tr><th>Country</th><th>Code</th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-countries"></tbody></table></div>
-    </section>
-  </div>
+      <div class="split" id="gafam-split" role="img" aria-label="Share of queries by company"></div>
+      <div class="table-wrap"><table><thead><tr><th>Company</th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-gafam"></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="band" id="network" aria-labelledby="h-network">
+    <header class="band-head"><b>04</b><h2 id="h-network">Network</h2><p>Your devices, your rules and where it all goes</p></header>
+    <div class="cols">
+      <div class="card reveal">
+        <div class="card-head"><h3>Devices</h3><div class="legend"><span class="item"><i class="key" style="background: var(--s1)"></i>Allowed</span><span class="item"><i class="key" style="background: var(--s2)"></i>Blocked</span></div></div>
+        <p class="note">Each Gateway DNS location, which is how your devices are told apart.</p>
+        <div class="table-wrap"><table class="fixed wide"><thead><tr><th>Device</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Blocked</th></tr></thead><tbody id="t-devices"></tbody></table></div>
+      </div>
+      <div class="card reveal" style="--d: 1">
+        <h3>Rules that acted</h3>
+        <p class="note">Gateway rules that blocked or allowed a query. Queries no rule matched are left out.</p>
+        <div class="table-wrap"><table><thead><tr><th>Rule</th><th>Action</th><th class="num">Queries</th></tr></thead><tbody id="t-reasons"></tbody></table></div>
+      </div>
+      <div class="card reveal" style="--d: 2">
+        <h3>Encryption</h3>
+        <p class="note">How queries travelled from your devices to Gateway.</p>
+        <div class="table-wrap"><table class="fixed wide"><thead><tr><th>Protocol</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-protocols"></tbody></table></div>
+      </div>
+      <div class="card reveal">
+        <h3>Where your sites are hosted</h3>
+        <p class="note">Country of the first address in each answer. Queries that got no address, such as blocked ones, are left out.</p>
+        <div class="table-wrap"><table class="fixed wide"><thead><tr><th>Country</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-hosted"></tbody></table></div>
+        <button class="text-btn toggle" type="button" hidden>Show more</button>
+      </div>
+      <div class="card reveal" style="--d: 1">
+        <h3>Where queries came from</h3>
+        <p class="note">Country of the network that sent each query.</p>
+        <div class="table-wrap"><table class="fixed wide"><thead><tr><th>Country</th><th class="barcell"></th><th class="num">Queries</th><th class="num">Share</th></tr></thead><tbody id="t-countries"></tbody></table></div>
+      </div>
+    </div>
+  </section>
+  </main>
 
   <details class="foot">
     <summary>About these numbers</summary>
     <ul>
+      <li>The page loads new numbers every 5 minutes while it's open; the ring around the reload button shows how close the next load is.</li>
       <li>Counts are Cloudflare's estimates from sampled Gateway logs, so at low volume they move in steps of about 10.</li>
-      <li>The last point on each line covers a period that hasn't finished yet, so it usually dips.</li>
-      <li>Cloudflare keeps these logs for 31 days. The longest range is 14 days so there is always a previous period to compare with.</li>
+      <li>The last point on each line, and the last bar of the last hour, cover a period that hasn't finished yet, so they usually dip.</li>
+      <li>Cloudflare keeps these logs for 31 days. Up to 14 days, a range is compared with the same number of days before it; 30 days has nothing earlier to compare with.</li>
       <li>Blocked means a Gateway rule blocked the query. Allowed covers queries no rule matched and queries an allow rule let through.</li>
-      <li>Root domains are grouped by their last two labels, or three for endings such as co.in. GAFAM uses a fixed list of domains each company owns, so a few of their lesser-known domains count as Others.</li>
+      <li>Sites are grouped by their last two labels, or three for endings such as co.in. Categories and big tech shares use fixed lists of well-known domains, so lesser-known ones count as Other.</li>
+      <li>Times of day use your browser's time zone. Cloudflare counts by whole hours in UTC, so in a half-hour zone each hour is shifted by 30 minutes.</li>
       <li>Site icons come from DuckDuckGo's icon service through this dashboard, so DuckDuckGo sees site names but not your address. A site without one shows its first letter.</li>
     </ul>
   </details>

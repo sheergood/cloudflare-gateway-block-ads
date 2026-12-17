@@ -1,16 +1,23 @@
 // The dashboard page: loads /api/data and draws it. Served by worker.js as /app.js; needs d3 (/d3.js).
 (function () {
   "use strict";
-  const RANGES = [1, 7, 14];
-  const C = ["var(--c0)", "var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
+  const RANGES = [1, 7, 14, 30];
+  const AURORAS = ["aurora", "sunset", "ocean", "forest"];
+  const S = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)"];
+  const ALLOWED = S[0], BLOCKED = S[1];
   const REFRESH_MS = 5 * 60 * 1000;
   const $ = (id) => document.getElementById(id);
+  const root = document.documentElement;
   const fmt = d3.format(",");
   const num = (v) => (v == null || v === "" || isNaN(+v) ? null : +v);
   const pct = (v) => (num(v) == null ? "—" : (+v).toFixed(1) + "%");
   const signed = (v) => (num(v) == null ? "—" : (+v > 0 ? "+" : "") + (+v).toFixed(1) + "%");
   const whole = (v) => fmt(Math.round(v));
   const motion = () => window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const store = {
+    set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* private mode: the choice lasts until the page closes */ } },
+  };
 
   const state = { days: 7, data: null, loading: false, at: 0, hidden: new Set(), played: new Set(), seq: 0 };
   const fromUrl = Number(new URLSearchParams(location.search).get("days"));
@@ -26,7 +33,8 @@
     const seq = ++state.seq;
     state.loading = true;
     $("refresh").classList.add("spin");
-    if (!state.data || state.data.days !== state.days) skeleton(true);
+    // First load shows placeholders; later loads keep the last picture, dimmed, until the new numbers arrive
+    if (!state.data) skeleton(true); else $("wrap").classList.add("loading");
     try {
       const res = await fetch("/api/data?days=" + state.days, { cache: force ? "no-store" : "default", credentials: "same-origin" });
       const body = await res.json().catch(() => ({ error: "HTTP " + res.status }));
@@ -43,42 +51,53 @@
       $("error").hidden = false;
       skeleton(false);
     } finally {
-      if (seq === state.seq) { state.loading = false; $("refresh").classList.remove("spin"); stamp(); }
+      if (seq === state.seq) { state.loading = false; $("refresh").classList.remove("spin"); $("wrap").classList.remove("loading"); stamp(); }
     }
   }
   function skeleton(on) {
-    ["hero-total", "k-blocked", "k-qchg", "k-rule", "k-enc", "timeline", "rate"].forEach((id) => $(id).classList.toggle("skeleton", on));
+    ["hero-total", "now-total", "k-blocked", "k-qchg", "k-sites", "k-enc", "timeline", "rate"].forEach((id) => $(id).classList.toggle("skeleton", on));
   }
+  // "Updated n min ago", and the ring around the refresh button that fills until the next automatic load
   function stamp() {
     if (!state.data) { $("updated").textContent = ""; return; }
     const mins = Math.round((Date.now() - Date.parse(state.data.generated_at)) / 60000);
     $("updated").textContent = mins < 1 ? "Updated just now" : "Updated " + mins + " min ago";
+    $("countdown").style.strokeDashoffset = String(100 - Math.min(1, (Date.now() - state.at) / REFRESH_MS) * 100);
   }
 
   // ------------------------------------------------------------------ controls
 
+  // Slides the highlight of a segmented control under its active item.
+  function moveThumb(box, active) {
+    const thumb = box.querySelector(".thumb");
+    if (!active) { thumb.style.width = "0px"; return; }
+    thumb.style.left = active.offsetLeft + "px";
+    thumb.style.width = active.offsetWidth + "px";
+  }
   function syncControls() {
+    let active = null;
     document.querySelectorAll("#range button").forEach((b) => {
       const on = Number(b.dataset.days) === state.days;
       b.classList.toggle("on", on);
       b.setAttribute("aria-pressed", String(on));
+      if (on) active = b;
     });
-    document.querySelectorAll("[data-text=window]").forEach((el) => { el.textContent = windowText(false); });
-    document.querySelectorAll("[data-text=prevwindow]").forEach((el) => { el.textContent = windowText(true); });
+    moveThumb($("range"), active);
+    document.querySelectorAll("[data-text=window]").forEach((n) => { n.textContent = windowText(false); });
   }
   document.querySelectorAll("#range button").forEach((b) => b.addEventListener("click", () => {
     const d = Number(b.dataset.days);
     if (d === state.days) return;
     state.days = d;
-    history.replaceState(null, "", d === 7 ? location.pathname : "?days=" + d);
+    history.replaceState(null, "", (d === 7 ? location.pathname : "?days=" + d) + location.hash);
     syncControls();
     load(false);
   }));
   $("refresh").addEventListener("click", () => load(true));
-  document.querySelectorAll(".legend button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".legend button[data-series]").forEach((b) => b.addEventListener("click", () => {
     const k = b.dataset.series;
     if (state.hidden.has(k)) state.hidden.delete(k); else if (state.hidden.size < 1) state.hidden.add(k);
-    document.querySelectorAll(".legend button").forEach((x) => x.setAttribute("aria-pressed", String(!state.hidden.has(x.dataset.series))));
+    document.querySelectorAll(".legend button[data-series]").forEach((x) => x.setAttribute("aria-pressed", String(!state.hidden.has(x.dataset.series))));
     if (state.data) drawTimeline(false);
   }));
   document.querySelectorAll(".toggle").forEach((btn) => btn.addEventListener("click", () => {
@@ -87,44 +106,128 @@
     card.classList.toggle("open", open);
     btn.textContent = open ? "Show less" : "Show more";
   }));
-  setInterval(() => { stamp(); if (!document.hidden && !state.loading && Date.now() - state.at > REFRESH_MS) load(false); }, 30000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.at && Date.now() - state.at > REFRESH_MS) load(false); });
+  $("table-toggle").addEventListener("click", () => {
+    const box = $("timeline-table");
+    box.hidden = !box.hidden;
+    $("table-toggle").setAttribute("aria-expanded", String(!box.hidden));
+    $("table-toggle").textContent = box.hidden ? "Show as a table" : "Hide the table";
+  });
+
+  // Theme: automatic, light or dark. Background colours: four palettes. Both are remembered (see /boot.js).
+  const THEMES = [null, "light", "dark"];
+  function labelTheme() {
+    const t = "Theme: " + (root.dataset.theme || "automatic");
+    $("theme").title = t;
+    $("theme").setAttribute("aria-label", t);
+  }
+  $("theme").addEventListener("click", () => {
+    const next = THEMES[(THEMES.indexOf(root.dataset.theme || null) + 1) % THEMES.length];
+    if (next) root.dataset.theme = next; else delete root.dataset.theme;
+    store.set("dns-theme", next);
+    labelTheme();
+  });
+  $("palette").addEventListener("click", () => {
+    const next = AURORAS[(AURORAS.indexOf(root.dataset.aurora || "aurora") + 1) % AURORAS.length];
+    root.dataset.aurora = next;
+    store.set("dns-aurora", next);
+  });
+  labelTheme();
+
+  const stale = () => !document.hidden && !state.loading && state.at && Date.now() - state.at > REFRESH_MS;
+  setInterval(() => { stamp(); if (stale()) load(false); }, 1000);
+  document.addEventListener("visibilitychange", () => { if (stale()) load(false); });
+
+  // ------------------------------------------------------------------ page motion
+
+  // Cards rise in as they scroll into view, and what's inside them plays then (see .reveal in the page).
+  if (motion() && "IntersectionObserver" in window) {
+    root.classList.add("js");
+    const seen = new IntersectionObserver((entries) => entries.forEach((e) => {
+      if (!e.isIntersecting) return;
+      e.target.classList.add("in");
+      setTimeout(() => e.target.classList.add("settled"), 1200);
+      seen.unobserve(e.target);
+    }), { rootMargin: "0px 0px -6% 0px", threshold: 0.05 });
+    document.querySelectorAll(".reveal").forEach((n) => seen.observe(n));
+  }
+  // A glow follows the pointer across a card, and one of the background lights drifts after the mouse.
+  const glow = { x: innerWidth / 2, y: innerHeight * 0.3, tx: 0, ty: 0, raf: 0 };
+  function follow() {
+    glow.x += (glow.tx - glow.x) * 0.06;
+    glow.y += (glow.ty - glow.y) * 0.06;
+    root.style.setProperty("--px", glow.x.toFixed(1) + "px");
+    root.style.setProperty("--py", glow.y.toFixed(1) + "px");
+    glow.raf = Math.abs(glow.tx - glow.x) + Math.abs(glow.ty - glow.y) > 1 ? requestAnimationFrame(follow) : 0;
+  }
+  document.addEventListener("pointermove", (event) => {
+    const card = event.target.closest && event.target.closest(".card");
+    if (card) {
+      const box = card.getBoundingClientRect();
+      card.style.setProperty("--mx", event.clientX - box.left + "px");
+      card.style.setProperty("--my", event.clientY - box.top + "px");
+    }
+    if (event.pointerType === "mouse" && motion()) {
+      glow.tx = event.clientX; glow.ty = event.clientY;
+      if (!glow.raf) glow.raf = requestAnimationFrame(follow);
+    }
+  }, { passive: true });
+
+  // The section links follow the scroll.
+  const links = [...document.querySelectorAll("#dock a")];
+  let section = "overview";
+  function setSection(id) {
+    section = id;
+    let active = null;
+    links.forEach((a) => { const on = a.getAttribute("href") === "#" + id; a.setAttribute("aria-current", String(on)); if (on) active = a; });
+    moveThumb($("dock"), active);
+  }
+  if ("IntersectionObserver" in window) {
+    const spy = new IntersectionObserver((entries) => entries.forEach((e) => { if (e.isIntersecting) setSection(e.target.id); }), { rootMargin: "-35% 0px -60% 0px" });
+    document.querySelectorAll(".band").forEach((n) => spy.observe(n));
+  }
+
+  // ------------------------------------------------------------------ tooltip
+
+  // One floating tooltip for lines, bars, cells and segments. Names come from the data, so only textContent.
+  const tip = el("div", "tip"); tip.hidden = true; document.body.append(tip);
+  function showTip(event, title, rows) {
+    tip.replaceChildren(el("div", "tip-t", title), ...rows.map((r) => {
+      const row = el("div", "tip-r");
+      if (r.color) { const k = el("i", "key"); k.style.background = r.color; row.append(k); }
+      row.append(el("span", null, r.label), el("b", null, r.value));
+      return row;
+    }));
+    tip.hidden = false;
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    const x = event.clientX + 14 + w > innerWidth ? event.clientX - w - 14 : event.clientX + 14;
+    const y = event.clientY - h - 12 < 0 ? event.clientY + 16 : event.clientY - h - 12;
+    tip.style.transform = `translate(${Math.max(4, x)}px, ${Math.max(4, y)}px)`;
+  }
+  const hideTip = () => { tip.hidden = true; };
+  // content: () => [title, rows], read when the pointer arrives
+  function hover(node, content) {
+    const show = (event) => showTip(event, ...content());
+    node.addEventListener("pointermove", show);
+    node.addEventListener("pointerdown", show);
+    node.addEventListener("pointerleave", hideTip);
+  }
+  addEventListener("scroll", hideTip, { passive: true });
 
   // ------------------------------------------------------------------ numbers
 
   // Counts a number up (or down) to its new value, and always ends on the exact text.
-  function countTo(el, v, show) {
-    const sel = d3.select(el);
-    if (v == null) { sel.interrupt(); el._v = undefined; el.textContent = "—"; return; }
-    if (el._v === v) { if (!el._busy) el.textContent = show(v); return; }
-    const from = el._v == null ? 0 : el._v;
-    el._v = v;
+  function countTo(node, v, show) {
+    const sel = d3.select(node);
+    if (v == null) { sel.interrupt(); node._v = undefined; node.textContent = "—"; return; }
+    if (node._v === v) { if (!node._busy) node.textContent = show(v); return; }
+    const from = node._v == null ? 0 : node._v;
+    node._v = v;
     sel.interrupt();
-    if (!motion()) { el.textContent = show(v); return; }
-    el._busy = true;
-    sel.transition().duration(1100).ease(d3.easeCubicOut)
+    if (!motion()) { node.textContent = show(v); return; }
+    node._busy = true;
+    sel.transition().duration(1300).ease(d3.easeCubicOut)
       .textTween(() => (t) => (t >= 1 ? show(v) : show(Number.isInteger(v) ? Math.round(from + (v - from) * t) : from + (v - from) * t)))
-      .on("end interrupt", () => { el._busy = false; el.textContent = show(v); });
-  }
-
-  function drawRing(v) {
-    const svg = d3.select("#ring");
-    const R = 76, th = 14;
-    if (svg.select("path.val").empty()) {
-      svg.append("circle").attr("r", R - th / 2).style("fill", "none").style("stroke", "var(--grid)").style("stroke-width", th);
-      svg.append("path").attr("class", "val").style("fill", C[1]);
-    }
-    svg.attr("aria-label", v == null ? "Share of queries blocked" : v + "% of queries blocked");
-    const arc = d3.arc().innerRadius(R - th).outerRadius(R).cornerRadius(th / 2).startAngle(0);
-    const path = svg.select("path.val");
-    const to = v == null ? 0 : Math.min(1, v / 100) * 2 * Math.PI;
-    const el = svg.node(), from = el._a ?? 0;
-    el._a = to;
-    path.interrupt();
-    if (motion() && from !== to) {
-      path.transition().duration(1300).ease(d3.easeCubicOut)
-        .attrTween("d", () => { const i = d3.interpolate(from, to); return (t) => arc({ endAngle: i(t) }); });
-    } else path.attr("d", arc({ endAngle: to }));
+      .on("end interrupt", () => { node._busy = false; node.textContent = show(v); });
   }
 
   // ------------------------------------------------------------------ line charts
@@ -139,21 +242,22 @@
     return d3.timeDay.every(Math.max(1, Math.ceil(state.days / fit)));
   }
 
-  // Gradient-filled lines with a reveal on first draw and a hover crosshair with a tooltip.
-  function lineChart(el, cfg) {
-    el.replaceChildren();
+  // Lines over a soft wash, drawn in on first show, with a crosshair and a tooltip listing every line.
+  function lineChart(box, cfg) {
+    box.replaceChildren();
     const data = cfg.data;
-    if (!data.length) { const p = document.createElement("p"); p.className = "empty"; p.textContent = "No queries in this period."; el.append(p); return; }
-    const W = Math.max(160, el.clientWidth || 600), H = cfg.height;
+    if (!data.length) { box.append(el("p", "empty", "No queries in this period.")); return; }
+    const W = Math.max(160, box.clientWidth || 600), H = cfg.height;
     const axes = cfg.axes !== false;
-    const svg = d3.select(el).append("svg").attr("viewBox", `0 0 ${W} ${H}`).attr("height", H).attr("role", "img").attr("aria-label", cfg.label);
+    const svg = d3.select(box).append("svg").attr("viewBox", `0 0 ${W} ${H}`).attr("height", H).attr("role", "img").attr("aria-label", cfg.label);
+    if (cfg.animate) svg.classed("anim", true);
     const shown = cfg.series.filter((s) => cfg.noToggle || !state.hidden.has(s.key));
     const yMax = Math.max(d3.max(data, (d) => d3.max(shown, (s) => d[s.key] ?? 0)) || 0, cfg.ref ? cfg.ref.value : 0) || 1;
     const top = axes ? 12 : 6, bottom = axes ? 28 : 2;
     const y = d3.scaleLinear().domain([0, yMax]).nice().range([H - bottom, top]);
     let left = 0, right = 0;
     if (axes) {
-      const ya = svg.append("g").call(d3.axisLeft(y).ticks(4).tickFormat(cfg.yFormat || d3.format("~s")).tickSize(0));
+      const ya = svg.append("g").call(d3.axisLeft(y).ticks(4).tickFormat(cfg.yFormat || (y.domain()[1] >= 10000 ? d3.format("~s") : fmt)).tickSize(0));
       let w = 0; ya.selectAll("text").each(function () { w = Math.max(w, this.getComputedTextLength()); });
       left = Math.ceil(w) + 14; right = 18;
       ya.attr("transform", `translate(${left - 8},0)`);
@@ -171,16 +275,13 @@
     }
     const id = "c" + ++uid;
     const defs = svg.append("defs");
-    const clip = defs.append("clipPath").attr("id", id + "c").append("rect").attr("x", left - 4).attr("y", 0).attr("height", H).attr("width", W - left - right + 8);
-    const plot = svg.append("g").attr("clip-path", `url(#${id}c)`);
+    const washes = svg.append("g");
     shown.forEach((s, i) => {
       const g = defs.append("linearGradient").attr("id", id + "g" + i).attr("x1", 0).attr("x2", 0).attr("y1", 0).attr("y2", 1);
-      g.append("stop").attr("offset", "0%").style("stop-color", s.color).style("stop-opacity", cfg.fill ?? 0.32);
+      g.append("stop").attr("offset", "0%").style("stop-color", s.color).style("stop-opacity", cfg.fill ?? 0.2);
       g.append("stop").attr("offset", "100%").style("stop-color", s.color).style("stop-opacity", 0);
-      const def = (d) => d[s.key] != null;
-      plot.append("path").datum(data).attr("d", d3.area().defined(def).x((d) => x(d.t)).y0(y(0)).y1((d) => y(d[s.key]))).style("fill", `url(#${id}g${i})`);
-      plot.append("path").datum(data).attr("d", d3.line().defined(def).x((d) => x(d.t)).y((d) => y(d[s.key])))
-        .style("stroke", s.color).style("stroke-width", cfg.stroke || 2.2).style("fill", "none").attr("stroke-linejoin", "round").attr("stroke-linecap", "round");
+      washes.append("path").datum(data).attr("class", "area").style("fill", `url(#${id}g${i})`)
+        .attr("d", d3.area().defined((d) => d[s.key] != null).curve(d3.curveMonotoneX).x((d) => x(d.t)).y0(y(0)).y1((d) => y(d[s.key])));
     });
     if (cfg.ref && cfg.ref.value != null) {
       const r = svg.append("g").attr("class", "ref");
@@ -188,12 +289,17 @@
       const t = r.append("text").attr("y", y(cfg.ref.value) - 6).text(cfg.ref.label);
       t.attr("x", W - right - t.node().getComputedTextLength());
     }
-    if (cfg.animate) clip.attr("width", 0).transition().duration(1400).ease(d3.easeCubicInOut).attr("width", W - left - right + 8);
+    const lines = svg.append("g");
+    shown.forEach((s) => {
+      lines.append("path").datum(data).attr("class", "line").attr("pathLength", 1)
+        .attr("d", d3.line().defined((d) => d[s.key] != null).curve(d3.curveMonotoneX).x((d) => x(d.t)).y((d) => y(d[s.key])))
+        .style("stroke", s.color).style("stroke-width", cfg.stroke || 2).style("fill", "none").attr("stroke-linejoin", "round").attr("stroke-linecap", "round")
+        .on("animationend", function () { this.style.strokeDasharray = "none"; this.style.animation = "none"; });
+    });
 
     const cross = svg.append("line").attr("class", "cross").attr("y1", top).attr("y2", H - bottom).style("display", "none");
     const dots = svg.append("g").style("display", "none");
-    shown.forEach((s) => dots.append("circle").attr("r", 4.5).style("fill", s.color).style("stroke", "var(--panel)").style("stroke-width", 2).attr("data-k", s.key));
-    const tip = document.createElement("div"); tip.className = "tip"; tip.hidden = true; el.append(tip);
+    shown.forEach((s) => dots.append("circle").attr("r", 4.5).style("fill", s.color).style("stroke", "var(--ring)").style("stroke-width", 2).attr("data-k", s.key));
     const bis = d3.bisector((d) => d.t).center;
     const move = (event) => {
       const [mx] = d3.pointer(event, svg.node());
@@ -203,135 +309,292 @@
       const cx = x(d.t);
       cross.style("display", null).attr("x1", cx).attr("x2", cx);
       dots.style("display", null).selectAll("circle").attr("cx", cx).attr("cy", function () { const v = d[this.getAttribute("data-k")]; return v == null ? -99 : y(v); });
-      const head = document.createElement("div"); head.className = "tip-t"; head.textContent = tfFull()(d.t);
-      tip.replaceChildren(head, ...shown.map((s) => {
-        const r = document.createElement("div"); r.className = "tip-r";
-        const sw = document.createElement("i"); sw.className = "sw"; sw.style.background = s.color;
-        const l = document.createElement("span"); l.textContent = s.label;
-        const b = document.createElement("b"); b.textContent = (s.show || fmt)(d[s.key]);
-        r.append(sw, l, b); return r;
-      }));
-      tip.hidden = false;
-      const box = el.getBoundingClientRect(), px = cx / scale, tw = tip.offsetWidth;
-      tip.style.left = Math.max(0, Math.min(box.width - tw, px + 14 + tw > box.width ? px - tw - 14 : px + 14)) + "px";
-      tip.style.top = (axes ? 4 : -tip.offsetHeight - 4) + "px";
+      showTip(event, tfFull()(d.t), shown.map((s) => ({ color: s.color, label: s.label, value: (s.show || fmt)(d[s.key]) })));
     };
     svg.append("rect").attr("x", left).attr("y", 0).attr("width", Math.max(0, W - left - right)).attr("height", H).attr("fill", "transparent")
       .on("pointermove", move).on("pointerdown", move)
-      .on("pointerleave", () => { tip.hidden = true; cross.style("display", "none"); dots.style("display", "none"); });
+      .on("pointerleave", () => { hideTip(); cross.style("display", "none"); dots.style("display", "none"); });
   }
 
   const points = () => state.data.timeline.map((r) => ({ t: new Date(r.time), allowed: r.allowed, blocked: r.blocked, total: r.allowed + r.blocked, blocked_pct: r.blocked_pct }));
   function drawTimeline(animate) {
     lineChart($("timeline"), {
-      data: points(), height: 260, label: "Allowed and blocked DNS queries over time", animate,
-      series: [{ key: "allowed", label: "Allowed", color: C[0] }, { key: "blocked", label: "Blocked", color: C[1] }],
+      data: points(), height: 270, label: "Allowed and blocked DNS queries over time", animate,
+      series: [{ key: "allowed", label: "Allowed", color: ALLOWED }, { key: "blocked", label: "Blocked", color: BLOCKED }],
     });
   }
   function drawCharts(first) {
     drawTimeline(first && firstPlay("timeline"));
     const avg = num(state.data.summary.blocked_pct);
     lineChart($("rate"), {
-      data: points(), height: 200, label: "Share of queries blocked over time", yFormat: (v) => v + "%", fill: 0.22, noToggle: true,
-      series: [{ key: "blocked_pct", label: "Blocked", color: C[1], show: pct }],
+      data: points(), height: 200, label: "Share of queries blocked over time", yFormat: (v) => v + "%", fill: 0.16, noToggle: true,
+      series: [{ key: "blocked_pct", label: "Blocked", color: BLOCKED, show: pct }],
       ref: avg == null ? null : { value: avg, label: "Average " + pct(avg) },
       animate: first && firstPlay("rate"),
     });
-    [["spark-blocked", "blocked", "Blocked", 1], ["spark-total", "total", "Queries", 0]].forEach(([id, key, label, c]) => lineChart($(id), {
-      data: points(), height: 46, axes: false, stroke: 1.8, fill: 0.28, noToggle: true, label: label + " over time",
-      series: [{ key, label, color: C[c] }], animate: first && firstPlay(id),
+    [["spark-blocked", "blocked", "Blocked", BLOCKED], ["spark-total", "total", "Queries", ALLOWED]].forEach(([id, key, label, color]) => lineChart($(id), {
+      data: points(), height: 46, axes: false, stroke: 1.8, fill: 0.24, noToggle: true, label: label + " over time",
+      series: [{ key, label, color }], animate: first && firstPlay(id),
     }));
+  }
+
+  // ------------------------------------------------------------------ time of day
+
+  const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const DAYS_LONG = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const hourText = (h) => { const p = (n) => (n % 12 || 12) + (n % 24 < 12 ? " am" : " pm"); return p(h) + " – " + p(h + 1); };
+
+  // Sorts every hour of the range into weekday × hour of day, in the reader's time zone.
+  function clock() {
+    const cells = new Map(), byHour = new Map(), byDay = new Map();
+    const add = (map, key, total, blocked) => { const c = map.get(key) || { total: 0, blocked: 0, n: 0 }; c.total += total; c.blocked += blocked; c.n++; map.set(key, c); };
+    for (const [h, allowed, blocked] of state.data.hourly || []) {
+      const t = new Date(h * 36e5), dow = (t.getDay() + 6) % 7, hr = t.getHours();
+      add(cells, dow * 24 + hr, allowed + blocked, blocked);
+      add(byHour, hr, allowed + blocked, blocked);
+      add(byDay, dow, allowed + blocked, blocked);
+    }
+    return { cells, byHour, byDay };
+  }
+  const perHour = (c) => (c && c.n ? c.total / c.n : 0);
+
+  function drawHeat(c) {
+    const box = $("heat");
+    const single = state.days === 1;
+    $("heat-title").textContent = single ? "Busiest times of the day" : "Busiest times of the week";
+    $("heat-note").textContent = (single ? "Queries in each hour of the last 24" : "Average queries in each hour") + ", in your own time zone.";
+    const rows = single ? [["24 h", (hr) => c.byHour.get(hr)]] : DAYS.map((d, i) => [d, (hr) => c.cells.get(i * 24 + hr)]);
+    let max = 0;
+    rows.forEach(([, get]) => { for (let hr = 0; hr < 24; hr++) max = Math.max(max, perHour(get(hr))); });
+    box.replaceChildren();
+    box.classList.toggle("anim", firstPlay("heat"));
+    rows.forEach(([name, get], r) => {
+      box.append(el("span", "rl", name));
+      for (let hr = 0; hr < 24; hr++) {
+        const cell = get(hr), v = perHour(cell);
+        const n = el("i", "cell");
+        n.dataset.l = String(v > 0 && max > 0 ? Math.min(5, Math.max(1, Math.ceil((v / max) * 5))) : 0);
+        n.style.setProperty("--i", String(r * 3 + hr));
+        hover(n, () => [(single ? "" : DAYS_LONG[r] + ", ") + hourText(hr), [
+          { label: single ? "Queries" : "Queries an hour", value: whole(v) },
+          { label: "Blocked", value: cell && cell.total ? pct((cell.blocked / cell.total) * 100) : "—" },
+        ]]);
+        box.append(n);
+      }
+    });
+    box.append(el("span", "rl", ""));
+    for (let hr = 0; hr < 24; hr += 3) box.append(el("span", "hl", String(hr).padStart(2, "0")));
+  }
+
+  function drawFacts(c) {
+    const d = state.data;
+    const busiest = (map) => [...map].sort((a, b) => perHour(b[1]) - perHour(a[1]))[0];
+    const hour = busiest(c.byHour);
+    $("f-hour").textContent = hour && hour[1].total ? hourText(hour[0]) : "—";
+    $("f-hour-sub").textContent = hour && hour[1].total ? "About " + whole(perHour(hour[1])) + " queries an hour" : "";
+    if (state.days === 1) {
+      const quiet = [...c.byHour].sort((a, b) => a[1].total - b[1].total)[0];
+      $("f-day-label").textContent = "Quietest hour";
+      $("f-day").textContent = quiet ? hourText(quiet[0]) : "—";
+      $("f-day-sub").textContent = quiet ? whole(quiet[1].total) + " queries" : "";
+    } else {
+      const day = busiest(c.byDay);
+      $("f-day-label").textContent = "Busiest day";
+      $("f-day").textContent = day && day[1].total ? DAYS_LONG[day[0]] : "—";
+      $("f-day-sub").textContent = day && day[1].total ? "About " + whole(perHour(day[1]) * 24) + " queries a day" : "";
+    }
+    const app = (d.apps || [])[0];
+    $("f-app").textContent = app ? app.app : "—";
+    $("f-app-sub").textContent = app ? pct(app.share_pct) + " of all queries" : "No app recognised";
+    const site = (d.root_domains || []).filter((r) => r.blocked > 0).sort((a, b) => b.blocked - a.blocked)[0];
+    $("f-site").textContent = site ? site.root : "Nothing blocked";
+    $("f-site").title = site ? site.root : "";
+    $("f-site-sub").textContent = site ? fmt(site.blocked) + " queries blocked" : "";
+  }
+
+  // ------------------------------------------------------------------ last hour
+
+  function drawRecent() {
+    const r = state.data.recent || { buckets: [], blocked: [] };
+    const total = d3.sum(r.buckets, (b) => b.allowed + b.blocked), blocked = d3.sum(r.buckets, (b) => b.blocked);
+    countTo($("now-total"), total, whole);
+    $("now-blocked").textContent = fmt(blocked);
+    const box = $("pulse");
+    box.replaceChildren();
+    box.classList.toggle("anim", firstPlay("pulse"));
+    const max = d3.max(r.buckets, (b) => b.allowed + b.blocked) || 1;
+    const tf = d3.timeFormat("%H:%M");
+    r.buckets.forEach((b, i) => {
+      const col = el("div", "col" + (b.allowed + b.blocked ? "" : " none"));
+      [["b", b.blocked], ["a", b.allowed]].forEach(([cls, v]) => {
+        if (!v) return;
+        const seg = el("i", cls);
+        seg.style.height = (v / max) * 100 + "%";
+        seg.style.setProperty("--i", String(i));
+        col.append(seg);
+      });
+      const t = new Date(b.time);
+      hover(col, () => [tf(t) + " – " + tf(new Date(t.getTime() + 3e5)), [{ color: ALLOWED, label: "Allowed", value: fmt(b.allowed) }, { color: BLOCKED, label: "Blocked", value: fmt(b.blocked) }]]);
+      box.append(col);
+    });
+    $("pulse-from").textContent = r.buckets.length ? tf(new Date(r.buckets[0].time)) : "";
+
+    // Names blocked in the last hour drift past; a list short enough to fit just sits still.
+    const track = $("ticker-track"), ticker = $("ticker");
+    track.replaceChildren();
+    ticker.classList.remove("run");
+    if (!r.blocked.length) { track.append(el("span", "pill plain", "Nothing blocked in the last hour")); return; }
+    const chips = (hidden) => r.blocked.map((b) => {
+      const p = el("span", "pill");
+      p.append(favicon(rootOf(b.domain), "sm"), el("span", null, b.domain));
+      p.title = b.domain + ": " + fmt(b.queries) + " blocked";
+      if (hidden) p.setAttribute("aria-hidden", "true");
+      return p;
+    });
+    track.append(...chips(false));
+    if (motion() && track.scrollWidth > ticker.clientWidth - 40) {
+      track.append(...chips(true));
+      track.style.paddingRight = "8px";
+      ticker.style.setProperty("--t", Math.max(18, r.blocked.length * 5) + "s");
+      ticker.classList.add("run");
+    }
   }
 
   // ------------------------------------------------------------------ tables
 
   const twoPart = /\.(co|com|net|org|gov|ac|edu|gen|firm|ind|nic|res)\.[a-z]{2}$/;
   const rootOf = (n) => { const s = String(n).toLowerCase().replace(/\.$/, ""); return s.split(".").slice(twoPart.test(s) ? -3 : -2).join("."); };
-  const hash = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
   let regions = null;
   try { regions = new Intl.DisplayNames(["en"], { type: "region" }); } catch (e) { regions = null; }
   const flag = (cc) => (/^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) : "");
-  const companyColor = (company, i) => (company === "Others" ? "var(--cm)" : C[i % C.length]);
-  const gafamOrder = (rows) => rows.filter((r) => r.company !== "Others").sort((a, b) => b.queries - a.queries).concat(rows.filter((r) => r.company === "Others"));
+  const country = (cc) => { let n = null; try { n = regions && /^[A-Z]{2}$/.test(cc) ? regions.of(cc) : null; } catch (e) { n = null; } return (flag(cc) + " " + (n || cc)).trim(); };
+  // Each company keeps its colour whatever its rank; Others is grey.
+  const COMPANIES = ["Google", "Apple", "Meta", "Amazon", "Microsoft"];
+  const companyColor = (c) => (COMPANIES.includes(c) ? S[COMPANIES.indexOf(c)] : "var(--sm)");
+  // Where to find the icon of an app Cloudflare names
+  const APP_SITE = {
+    "Facebook": "facebook.com", "Facebook Messenger": "messenger.com", "Instagram": "instagram.com", "WhatsApp": "whatsapp.com", "Amazon": "amazon.com", "YouTube": "youtube.com",
+    "Google Play Store": "play.google.com", "Google Drive": "drive.google.com", "Google": "google.com", "Google Search": "google.com", "Gmail": "gmail.com", "Netflix": "netflix.com",
+    "Amazon Prime Video": "primevideo.com", "Amazon Web Services": "aws.amazon.com", "GitHub": "github.com", "Google Chat": "chat.google.com", "Cloudflare Dashboard": "cloudflare.com",
+    "Google Photos": "photos.google.com", "Google Gemini": "gemini.google.com", "Spotify": "spotify.com", "Telegram": "telegram.org", "LinkedIn": "linkedin.com", "X": "x.com",
+    "Twitter": "x.com", "Reddit": "reddit.com", "Discord": "discord.com", "Zoom": "zoom.us", "Slack": "slack.com", "Microsoft Teams": "teams.microsoft.com", "ChatGPT": "chatgpt.com",
+    "TikTok": "tiktok.com", "Snapchat": "snapchat.com",
+  };
+  const ICONS = {
+    "Social": "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6M20 19v-1.5a3.5 3.5 0 0 0-2.5-3.3M15 4.7a3 3 0 0 1 0 5.6",
+    "Messaging": "M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z",
+    "Video & music": "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM10 8.5l5.5 3.5-5.5 3.5z",
+    "Shopping & food": "M6 8h12l1 12H5L6 8zM9 8V7a3 3 0 0 1 6 0v1",
+    "Search & AI": "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+    "Mail & work": "M4 6h16v12H4zM4 7l8 6 8-6",
+    "Developer & cloud": "M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14",
+    "Ads & tracking": "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h.01",
+    "System & updates": "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
+    "Finance": "M3 7h18v11H3zM3 11h18M7 15h3",
+    "News & reading": "M5 4h10a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4zM5 17a3 3 0 0 1 3-3h10",
+    "Gaming": "M7 8h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.2 2L14.5 14h-5l-1.3 1A3 3 0 0 1 3 13v-1a4 4 0 0 1 4-4zM8 10.5v3M6.5 12h3M16 12h.01",
+    "Locked": "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
+    "Open": "M6 11h12v9H6zM8 11V8a4 4 0 0 1 7.6-1.7",
+    "Other": "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
+  };
 
   // A site's icon, with its first letter underneath for sites that have none.
-  function siteCell(td, domain) {
-    const root = rootOf(domain);
-    const wrap = document.createElement("span"); wrap.className = "site";
-    const fav = document.createElement("span"); fav.className = "fav";
-    fav.style.setProperty("--av", C[hash(root) % C.length]);
-    fav.textContent = (root.match(/[a-z0-9]/i) || ["?"])[0];
+  function favicon(site, size) {
+    const fav = el("span", "fav" + (size ? " " + size : ""), (site.match(/[a-z0-9]/i) || ["?"])[0]);
     const img = document.createElement("img");
     img.alt = ""; img.loading = "lazy"; img.decoding = "async"; img.referrerPolicy = "no-referrer";
     img.addEventListener("error", () => img.remove());
-    img.src = "/icon/" + encodeURIComponent(root);
+    img.addEventListener("load", () => { fav.style.color = "transparent"; });
+    img.src = "/icon/" + encodeURIComponent(site);
     fav.append(img);
-    const name = document.createElement("span"); name.textContent = domain; name.title = domain;
-    wrap.append(fav, name);
+    return fav;
+  }
+  function glyph(name) {
+    const fav = el("span", "fav icon");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "i"); svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", ICONS[name] || ICONS.Other);
+    svg.append(path); fav.append(svg);
+    return fav;
+  }
+  // Leading cell: an icon, a name and, for some tables, a second line.
+  function nameCell(td, icon, name, sub) {
+    const wrap = el("span", "site"), txt = el("span", "txt");
+    const first = el("span", null, name); first.title = name;
+    txt.append(first);
+    if (sub) txt.append(el("span", "sub", sub));
+    wrap.append(icon, txt);
     td.append(wrap);
   }
 
+  // cols: { field, cls, show } for text; { name: (row) => [icon, text, second line] } for a leading cell;
+  // { bar: (row) => [[value, colour], …] } for a bar measured against the biggest row; { node: (row) => element }.
   function table(id, rows, cols, opts = {}) {
     const tbody = $(id);
-    const card = tbody.closest(".card");
-    const btn = card.querySelector(".toggle");
+    const btn = tbody.closest(".card").querySelector(".toggle");
     tbody.replaceChildren();
-    tbody.classList.toggle("anim", firstPlay(id));
+    tbody.classList.toggle("anim", !opts.still && firstPlay(id));
     if (!rows.length) {
-      const tr = document.createElement("tr"), td = document.createElement("td");
-      td.colSpan = cols.length; td.className = "empty"; td.textContent = opts.empty || "Nothing in this period.";
+      const tr = el("tr"), td = el("td", "empty", opts.empty || "Nothing in this period.");
+      td.colSpan = cols.length;
       tr.append(td); tbody.append(tr);
       if (btn) btn.hidden = true;
       return;
     }
-    const list = opts.sort ? opts.sort(rows.slice()) : rows;
-    const max = d3.max(list, (r) => Number(r.queries)) || 1;
-    list.forEach((r, i) => {
-      const tr = document.createElement("tr");
-      tr.style.setProperty("--i", String(Math.min(i, 12)));
+    const max = d3.max(rows, (r) => Number(r.queries)) || 1;
+    rows.forEach((r, i) => {
+      const tr = el("tr");
+      tr.style.setProperty("--i", String(Math.min(i, 14)));
       if (opts.limit && i >= opts.limit) tr.className = "more";
       cols.forEach((c) => {
-        const td = document.createElement("td");
-        if (c.cls) td.className = c.cls;
+        const td = el("td", c.cls);
         if (c.bar) {
-          const bar = document.createElement("div"); bar.className = "bar";
-          bar.style.width = Math.max(1, (Number(r.queries) / max) * 100) + "%";
-          bar.style.background = typeof c.bar === "function" ? c.bar(r, i) : C[0];
+          const parts = c.bar(r).filter(([v]) => v > 0);
+          const bar = el("div", "bar");
+          bar.style.width = Math.max(1, (d3.sum(parts, (p) => p[0]) / max) * 100) + "%";
+          parts.forEach(([v, color]) => { const seg = el("i"); seg.style.flex = v + " 1 0"; seg.style.background = color; bar.append(seg); });
           td.append(bar);
-        } else if (c.site) siteCell(td, r[c.field]);
+        } else if (c.name) nameCell(td, ...c.name(r));
+        else if (c.node) td.append(c.node(r));
         else td.textContent = c.show ? c.show(r[c.field], r) : String(r[c.field] ?? "");
         tr.append(td);
       });
+      if (opts.tip) hover(tr, () => opts.tip(r));
       tbody.append(tr);
     });
-    if (btn) btn.hidden = !(opts.limit && list.length > opts.limit);
+    if (btn) btn.hidden = !(opts.limit && rows.length > opts.limit);
+  }
+  const one = (color) => (r) => [[r.queries, color]];
+  const split = (r) => [[r.queries - r.blocked, ALLOWED], [r.blocked, BLOCKED]];
+  const splitTip = (name) => (r) => [name(r), [
+    { color: ALLOWED, label: "Allowed", value: fmt(r.queries - r.blocked) },
+    { color: BLOCKED, label: "Blocked", value: fmt(r.blocked) + " (" + pct(r.queries ? (r.blocked / r.queries) * 100 : 0) + ")" },
+  ]];
+  function tag(text, color) {
+    const t = el("span", "tag");
+    if (color) { const dot = el("i", "dot"); dot.style.background = color; t.append(dot); }
+    t.append(el("span", null, text));
+    return t;
   }
 
-  function drawDonut(rows) {
-    const el = $("gafam-donut");
-    el.replaceChildren();
-    const order = gafamOrder(rows.slice());
-    const list = order.filter((r) => r.queries > 0);
-    if (!list.length) return;
-    const S = 180, R = S / 2 - 4;
-    const svg = d3.select(el).append("svg").attr("viewBox", `${-S / 2} ${-S / 2} ${S} ${S}`).attr("role", "img")
-      .attr("aria-label", "Share of queries by company: " + list.map((r) => r.company + " " + pct(r.share_pct)).join(", "));
-    const pie = d3.pie().sort(null).value((r) => r.queries).padAngle(0.025);
-    const arc = d3.arc().innerRadius(R * 0.62).outerRadius(R).cornerRadius(4);
-    const big = d3.arc().innerRadius(R * 0.62).outerRadius(R + 3).cornerRadius(4);
-    const center = svg.append("text").attr("text-anchor", "middle").attr("dy", "0.35em").style("font", "400 20px var(--serif)").style("fill", "var(--fg)");
-    const sub = svg.append("text").attr("text-anchor", "middle").attr("dy", "2.1em").style("font-size", "11px").style("fill", "var(--muted)");
-    const showCenter = (r) => { center.text(pct(r.share_pct)); sub.text(r.company); };
-    showCenter(list[0]);
-    const paths = svg.selectAll("path").data(pie(list)).join("path")
-      .style("fill", (a) => companyColor(a.data.company, order.indexOf(a.data))).style("cursor", "pointer")
-      .on("pointerenter pointerdown", function (event, a) { d3.select(this).attr("d", big(a)); showCenter(a.data); })
-      .on("pointerleave", function (event, a) { d3.select(this).attr("d", arc(a)); showCenter(list[0]); });
-    if (firstPlay("gafam-donut")) {
-      paths.attr("d", (a) => arc({ ...a, endAngle: a.startAngle }))
-        .transition().delay((a, i) => i * 120).duration(800).ease(d3.easeCubicOut)
-        .attrTween("d", (a) => { const i = d3.interpolate(a.startAngle, a.endAngle); return (t) => arc({ ...a, endAngle: i(t) }); });
-    } else paths.attr("d", arc);
+  // One whole split into its parts, each company in its own colour, with shares printed where they fit.
+  function drawSplit(rows) {
+    const box = $("gafam-split");
+    box.replaceChildren();
+    box.classList.toggle("anim", firstPlay("gafam-split"));
+    const order = COMPANIES.concat("Others").map((c) => rows.find((r) => r.company === c)).filter((r) => r && r.queries > 0);
+    box.setAttribute("aria-label", "Share of queries by company: " + order.map((r) => r.company + " " + pct(r.share_pct)).join(", "));
+    order.forEach((r, i) => {
+      const seg = el("i", r.company === "Amazon" ? "dark" : "");
+      seg.style.flex = r.queries + " 1 0";
+      seg.style.background = companyColor(r.company);
+      seg.style.setProperty("--i", String(i));
+      seg.dataset.label = Math.round(r.share_pct) + "%";
+      hover(seg, () => [r.company, [{ label: "Queries", value: fmt(r.queries) }, { label: "Share", value: pct(r.share_pct) }]]);
+      box.append(seg);
+    });
+    requestAnimationFrame(() => box.querySelectorAll("i").forEach((seg) => { seg.textContent = seg.clientWidth >= 48 ? seg.dataset.label : ""; }));
   }
 
   // ------------------------------------------------------------------ render
@@ -340,38 +603,61 @@
     const d = state.data, s = d.summary;
     countTo($("hero-total"), num(s.queries), whole);
     countTo($("lede-blocked"), num(s.blocked), whole);
-    countTo($("ring-pct"), num(s.blocked_pct), pct);
+    countTo($("meter-pct"), num(s.blocked_pct), pct);
     countTo($("k-blocked"), num(s.blocked), whole);
-    countTo($("k-qchg"), num(s.queries_change_pct), signed);
-    countTo($("k-rule"), num(s.allowed_by_rule), whole);
+    countTo($("k-qchg"), d.compared ? num(s.queries_change_pct) : null, signed);
+    countTo($("k-sites"), num(d.unique && d.unique.sites), (v) => whole(v) + (d.unique.at_least ? "+" : ""));
     countTo($("k-enc"), num(d.encrypted_pct), pct);
-    $("k-prevpct").textContent = pct(s.prev_blocked_pct);
-    $("k-prevq").textContent = num(s.prev_queries) == null ? "—" : fmt(s.prev_queries);
+    $("k-blocked-sub").textContent = pct(s.blocked_pct) + " of all queries" + (d.compared && num(s.prev_blocked_pct) != null ? ", against " + pct(s.prev_blocked_pct) + " in the " + windowText(true) : "");
+    $("k-qchg-sub").textContent = !d.compared ? "Cloudflare keeps 31 days of logs, so there's nothing earlier to compare 30 days with"
+      : num(s.prev_queries) ? fmt(s.prev_queries) + " queries in the " + windowText(true) : "No queries in the " + windowText(true);
+    $("k-sites-sub").textContent = d.unique ? fmt(d.unique.names) + (d.unique.at_least ? "+" : "") + " different names looked up" : "";
+    $("k-enc-bar").style.width = (num(d.encrypted_pct) || 0) + "%";
+    $("k-sites-icons").replaceChildren(...d.root_domains.slice(0, 7).map((r) => { const f = favicon(r.root); f.title = r.root; return f; }));
     $("lede-top").textContent = d.top_blocked.length ? d.top_blocked[0].domain : "nothing";
-    drawRing(num(s.blocked_pct));
-    drawCharts(true);
+    const share = num(s.blocked_pct);
+    $("meter-val").style.strokeDasharray = (share == null ? 0 : Math.min(100, share)) + " 100";
+    $("meter").setAttribute("aria-label", share == null ? "Share of queries blocked" : share + "% of queries blocked");
 
-    table("t-allowed", d.top_allowed, [{ field: "domain", cls: "name", site: true }, { bar: true, cls: "barcell" }, { field: "queries", cls: "num", show: fmt }], { limit: 10 });
-    table("t-blocked", d.top_blocked, [{ field: "domain", cls: "name", site: true }, { bar: () => C[1], cls: "barcell" }, { field: "queries", cls: "num", show: fmt }], { limit: 10, empty: "Nothing was blocked in this period." });
-    table("t-roots", d.root_domains, [{ field: "root", cls: "name", site: true }, { bar: true, cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "blocked", cls: "num", show: fmt }], { limit: 10 });
-    table("t-gafam", d.gafam, [{ field: "company", cls: "name" }, { bar: (r, i) => companyColor(r.company, i), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }], { sort: gafamOrder });
-    table("t-reasons", d.reasons, [{ field: "rule", cls: "name" }, { field: "action" }, { field: "queries", cls: "num", show: fmt }], { empty: "No rule acted in this period." });
-    table("t-devices", d.devices, [{ field: "device", cls: "name" }, { field: "protocol" }, { field: "queries", cls: "num", show: fmt }, { field: "blocked_pct", cls: "num", show: pct }]);
-    table("t-protocols", d.protocols, [{ field: "protocol", cls: "name" }, { bar: (r) => (r.encrypted ? C[0] : "var(--bad)"), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }]);
-    table("t-countries", d.countries, [{ field: "country", cls: "name", show: (v) => { const n = regions ? regions.of(v) : v; return (flag(v) + " " + (n || v)).trim(); } }, { field: "country" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }]);
-    drawDonut(d.gafam);
+    drawCharts(true);
+    const c = clock();
+    drawHeat(c);
+    drawFacts(c);
+    drawRecent();
+
+    const tf = tfFull();
+    table("t-timeline", d.timeline, [{ field: "time", show: (v) => tf(new Date(v)) }, { field: "allowed", cls: "num", show: fmt }, { field: "blocked", cls: "num", show: fmt }, { field: "blocked_pct", cls: "num", show: pct }], { still: true });
+    table("t-allowed", d.top_allowed, [{ cls: "name", name: (r) => [favicon(rootOf(r.domain)), r.domain] }, { bar: one(ALLOWED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }], { limit: 10 });
+    table("t-blocked", d.top_blocked, [{ cls: "name", name: (r) => [favicon(rootOf(r.domain)), r.domain] }, { bar: one(BLOCKED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }], { limit: 10, empty: "Nothing was blocked in this period." });
+    table("t-roots", d.root_domains, [{ cls: "name", name: (r) => [favicon(r.root), r.root] }, { bar: split, cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "blocked", cls: "num", show: fmt }], { limit: 10, tip: splitTip((r) => r.root) });
+    table("t-categories", d.categories || [], [{ cls: "name", name: (r) => [glyph(r.category), r.category, r.sites.join(", ")] }, { bar: split, cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }], { tip: splitTip((r) => r.category) });
+    table("t-apps", d.apps || [], [{ cls: "name", name: (r) => [APP_SITE[r.app] ? favicon(APP_SITE[r.app]) : el("span", "fav", r.app.slice(0, 1)), r.app] }, { bar: split, cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }],
+      { limit: 8, tip: splitTip((r) => r.app), empty: "Cloudflare recognised no app in this period." });
+    const companies = d.gafam.slice().sort((a, b) => (a.company === "Others") - (b.company === "Others") || b.queries - a.queries);
+    table("t-gafam", companies, [{ cls: "name", node: (r) => tag(r.company, companyColor(r.company)) }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }]);
+    drawSplit(d.gafam);
+    table("t-devices", d.devices, [{ cls: "name", name: (r) => [el("span", "fav", r.device.slice(0, 1)), r.device, r.protocol] }, { bar: split, cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "blocked_pct", cls: "num", show: pct }], { tip: splitTip((r) => r.device) });
+    table("t-reasons", d.reasons, [{ field: "rule", cls: "name" }, { node: (r) => tag(r.action, r.action === "Blocked" ? BLOCKED : ALLOWED) }, { field: "queries", cls: "num", show: fmt }], { empty: "No rule acted in this period." });
+    table("t-protocols", d.protocols, [{ cls: "name", name: (r) => [glyph(r.encrypted ? "Locked" : "Open"), r.protocol, r.encrypted ? "Encrypted" : "Not encrypted"] }, { bar: one(ALLOWED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }]);
+    table("t-hosted", d.hosted_in || [], [{ field: "country", cls: "name", show: country }, { bar: one(ALLOWED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }], { limit: 6 });
+    table("t-countries", d.countries, [{ field: "country", cls: "name", show: country }, { bar: one(ALLOWED), cls: "barcell" }, { field: "queries", cls: "num", show: fmt }, { field: "share_pct", cls: "num", show: pct }]);
   }
 
-  // Redraw the line charts when their width changes (no entry motion then).
+  // Redraw what depends on width when it changes (no entry motion then).
   let lastWidth = 0, resizeTimer = 0;
   new ResizeObserver((entries) => {
     const w = Math.round(entries[0].contentRect.width);
     if (w === lastWidth) return;
     lastWidth = w;
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (state.data) drawCharts(false); }, 120);
+    resizeTimer = setTimeout(() => {
+      syncControls();
+      setSection(section);
+      if (state.data) { drawCharts(false); drawSplit(state.data.gafam); }
+    }, 120);
   }).observe($("timeline"));
 
   syncControls();
+  setSection(section);
   load(false);
 })();

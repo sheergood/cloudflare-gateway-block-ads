@@ -88,11 +88,15 @@ Run `block_ads_delete.sh` locally with `API_TOKEN` and `ACCOUNT_ID` set: first a
 ## DNS dashboard
 A private NextDNS-style page for your Gateway DNS traffic, served by its own Worker (`dashboard/`) on a domain of yours (e.g. `https://dns.example.com`) or at `https://dns-dashboard.<your-subdomain>.workers.dev`. It shows:
 - totals, the blocked share and the change from the previous period;
-- queries and block rate over time;
-- top resolved, blocked and root domains, with site icons;
-- GAFAM share, the rules that acted, devices (Gateway DNS locations), encryption and source countries.
+- the last 60 minutes in 5-minute steps, with the names blocked most recently;
+- queries and block rate over time, and the busiest hours of the day and week in your own time zone;
+- top resolved and blocked domains and top sites, with site icons;
+- what the lookups were for: categories (social, video, ads and tracking, and so on, from a built-in list of well-known sites), the apps Cloudflare recognised, and the share going to Google, Apple, Meta, Amazon and Microsoft;
+- the rules that acted, devices (Gateway DNS locations), encryption, source countries and the countries your sites are hosted in.
 
-It covers the last 24 hours, 7 days or 14 days. Cloudflare keeps these logs for 31 days, and each range is compared with the period before it.
+It covers the last 24 hours, 7, 14 or 30 days. Cloudflare keeps these logs for 31 days, so ranges up to 14 days are compared with the period before them and 30 days is not.
+
+The page follows your system's light or dark setting; the buttons in its top bar switch the theme and the background colours, and your choice is remembered in that browser.
 
 **How it works.**
 - One Cloudflare GraphQL Analytics request loads every number on the page. The answer is reused for 5 minutes, well inside Cloudflare's limit of 300 GraphQL requests per 5 minutes.
