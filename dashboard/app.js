@@ -136,15 +136,16 @@
   labelTheme();
 
   // Signing out ends the Access session for every application, and signing back in needs a new
-  // code, so a stray tap should not do it: the first press asks, a second within 4 seconds goes.
+  // code, so a stray tap should not do it: the first press turns the button red, a second within 4 seconds goes.
   const out = $("signout");
   let armed = 0;
-  const disarm = () => { clearTimeout(armed); armed = 0; out.classList.remove("armed"); out.setAttribute("aria-label", "Sign out"); };
+  const label = (t) => { out.title = t; out.setAttribute("aria-label", t); };
+  const disarm = () => { clearTimeout(armed); armed = 0; out.classList.remove("armed"); label("Sign out"); };
   out.addEventListener("click", (e) => {
     if (armed) return;
     e.preventDefault();
     out.classList.add("armed");
-    out.setAttribute("aria-label", "Sign out? Press again to confirm");
+    label("Press again to sign out");
     armed = setTimeout(disarm, 4000);
   });
   out.addEventListener("keydown", (e) => { if (e.key === "Escape") disarm(); });
