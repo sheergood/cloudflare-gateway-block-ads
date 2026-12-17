@@ -4,6 +4,7 @@
 //   /             the page (index.html)
 //   /app.js       its script;  /d3.js  the d3 library (downloaded and checked by deploy.sh)
 //   /boot.js      applies the saved theme before the page paints
+//   /geo.js       the world map's dots and where each country sits (made by make-geo.mjs)
 //   /api/data     ?days=1|7|14|30: every number on the page, from one GraphQL Analytics query
 //   /icon/<site>  a site's favicon, fetched from DuckDuckGo's icon service by this Worker
 //
@@ -20,6 +21,7 @@
 import PAGE from "./index.html";
 import APP from "./app.js.txt";
 import D3 from "./d3.js.txt";
+import GEO from "./geo.js.txt";
 
 const GRAPHQL = "https://api.cloudflare.com/client/v4/graphql";
 const ICONS = "https://icons.duckduckgo.com/ip3/";
@@ -31,6 +33,7 @@ const CERTS_TTL = 60 * 60 * 1000;   // Access signing keys, refetched hourly or 
 const ICON_TTL = 7 * 24 * 3600;     // seconds a browser keeps an icon
 const ICON_MAX = 64 * 1024;         // bytes; bigger answers are refused
 const MEMO_MAX = 400;               // icons kept in memory
+const ROUTES_MAX = 40;              // most country-to-country routes sent to the map
 const NAMES_MAX = 10000;            // most distinct names read in one go; past it, per-site numbers are a lower bound
 
 const memo = { data: new Map(), icons: new Map(), certs: null };
@@ -62,6 +65,7 @@ export default {
     if (url.pathname === "/") return reply(PAGE, 200, "text/html; charset=utf-8", { "Cache-Control": "no-store", "Content-Security-Policy": PAGE_CSP });
     if (url.pathname === "/app.js") return reply(APP, 200, "text/javascript; charset=utf-8", { "Cache-Control": "no-cache" });
     if (url.pathname === "/boot.js") return reply(BOOT, 200, "text/javascript; charset=utf-8", { "Cache-Control": "no-cache" });
+    if (url.pathname === "/geo.js") return reply(GEO, 200, "text/javascript; charset=utf-8", { "Cache-Control": "no-cache" });
     if (url.pathname === "/d3.js") return reply(D3, 200, "text/javascript; charset=utf-8", { "Cache-Control": "private, max-age=86400" });
     if (url.pathname === "/api/data") return apiData(url, env);
     if (url.pathname.startsWith("/icon/")) return icon(url.pathname.slice(6));
@@ -198,7 +202,7 @@ const query = (compare) => `query($a: String!, $s: Time!, $e: Time!, $ps: Time!,
   locations: ${GROUPS}(limit: 200, filter: { ${WINDOW} }) { count dimensions { locationName dohSubdomain dotSubdomain resolverDecision } }
   countries: ${GROUPS}(limit: 25, filter: { ${WINDOW} }, orderBy: [count_DESC]) { count dimensions { srcIpCountry } }
   apps: ${GROUPS}(limit: 500, filter: { ${WINDOW} }, orderBy: [count_DESC]) { count dimensions { matchedApplicationName resolverDecision } }
-  hosts: ${GROUPS}(limit: 2000, filter: { ${WINDOW} }, orderBy: [count_DESC]) { count dimensions { resolvedIpCountries } }
+  hosts: ${GROUPS}(limit: 2000, filter: { ${WINDOW} }, orderBy: [count_DESC]) { count dimensions { srcIpCountry resolvedIpCountries resolverDecision } }
   recent: ${GROUPS}(limit: 200, filter: { datetime_geq: $r, datetime_leq: $e }, orderBy: [datetimeFiveMinutes_ASC]) { count dimensions { datetimeFiveMinutes resolverDecision } }
   recentBlocked: ${GROUPS}(limit: 8, filter: { datetime_geq: $r, datetime_leq: $e, resolverDecision: 9 }, orderBy: [count_DESC]) { count dimensions { queryName } }
 } } }`;
@@ -300,13 +304,19 @@ async function loadData(env, days, now = Date.now()) {
   const appTotal = sum(g.apps || []);
 
   // Where the sites are hosted: the country of the first address in each answer. Queries with
-  // no address in the answer (blocked ones, mostly) are left out.
-  const hosts = new Map();
+  // no address in the answer (blocked ones, mostly) are left out. The same rows give the map
+  // its routes, from the country a query came from to the country it was pointed at, and the
+  // queries from each country that a rule blocked.
+  const hosts = new Map(), routes = new Map(), stopped = new Map();
   for (const r of g.hosts || []) {
-    const cc = (r.dimensions.resolvedIpCountries || [])[0];
+    const from = r.dimensions.srcIpCountry || "", cc = (r.dimensions.resolvedIpCountries || [])[0];
     if (cc) hosts.set(cc, (hosts.get(cc) || 0) + r.count);
+    if (!from) continue;
+    if (r.dimensions.resolverDecision === 9) stopped.set(from, (stopped.get(from) || 0) + r.count);
+    else if (cc) routes.set(from + ">" + cc, (routes.get(from + ">" + cc) || 0) + r.count);
   }
   const hostTotal = [...hosts.values()].reduce((a, b) => a + b, 0);
+  const routeTotal = [...routes.values()].reduce((a, b) => a + b, 0);
 
   const five = new Map();
   for (let t = recentStart.getTime(); t <= now; t += 3e5) five.set(t, { time: new Date(t).toISOString(), allowed: 0, blocked: 0 });
@@ -333,6 +343,8 @@ async function loadData(env, days, now = Date.now()) {
         sites: [...c.sites].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([root]) => root) })),
     apps: [...apps.values()].sort((a, b) => b.queries - a.queries).slice(0, 15).map((a) => ({ ...a, share_pct: pct(a.queries, appTotal) })),
     hosted_in: [...hosts].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([country, queries]) => ({ country, queries, share_pct: pct(queries, hostTotal) })),
+    routes: [...routes].sort((a, b) => b[1] - a[1]).slice(0, ROUTES_MAX).map(([key, queries]) => ({ from: key.split(">")[0], to: key.split(">")[1], queries, share_pct: pct(queries, routeTotal) })),
+    stopped: [...stopped].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([country, queries]) => ({ country, queries })),
     encrypted_pct: protoTotal ? pct(protoTotal - protocols["Plain DNS"], protoTotal) : null,
     timeline,
     top_allowed: g.allowed.map((r) => ({ domain: r.dimensions.queryName, queries: r.count })),

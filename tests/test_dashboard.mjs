@@ -8,6 +8,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
 const PAGE = read("dashboard/index.html");
 const APP = read("dashboard/app.js");
+const GEO = read("dashboard/geo.js");
 
 // The Worker imports its page and scripts as text modules; Node can't, so inline them.
 let src = read("dashboard/worker.js");
@@ -15,6 +16,7 @@ for (const [line, value] of [
   ['import PAGE from "./index.html";', PAGE],
   ['import APP from "./app.js.txt";', APP],
   ['import D3 from "./d3.js.txt";', "/* d3 */"],
+  ['import GEO from "./geo.js.txt";', GEO],
 ]) {
   if (!src.includes(line)) throw new Error("worker.js no longer has: " + line);
   src = src.replace(line, () => `const ${line.split(" ")[1]} = ${JSON.stringify(value)};`);
@@ -71,7 +73,10 @@ const GQL = {
          row(100, { matchedApplicationName: '["Facebook"]', resolverDecision: 9 }), row(150, { matchedApplicationName: '["Google Drive","Google"]', resolverDecision: 5 }),
          row(60, { matchedApplicationName: '["Gmail","Google"]', resolverDecision: 5 }), row(40, { matchedApplicationName: '["Facebook","Facebook Messenger"]', resolverDecision: 5 }),
          row(5, { matchedApplicationName: "not json", resolverDecision: 5 })],
-  hosts: [row(500, { resolvedIpCountries: ["IN"] }), row(300, { resolvedIpCountries: ["US", "US", "IE"] }), row(200, { resolvedIpCountries: ["US"] }), row(250, { resolvedIpCountries: [] })],
+  hosts: [row(500, { srcIpCountry: "IN", resolvedIpCountries: ["IN"], resolverDecision: 5 }), row(300, { srcIpCountry: "IN", resolvedIpCountries: ["US", "US", "IE"], resolverDecision: 5 }),
+    row(200, { srcIpCountry: "IN", resolvedIpCountries: ["US"], resolverDecision: 10 }), row(250, { srcIpCountry: "IN", resolvedIpCountries: [], resolverDecision: 5 }),
+    row(150, { srcIpCountry: "IN", resolvedIpCountries: [], resolverDecision: 9 }), row(20, { srcIpCountry: "GB", resolvedIpCountries: ["GB"], resolverDecision: 9 }),
+    row(100, { srcIpCountry: "", resolvedIpCountries: ["DE"], resolverDecision: 5 })],
   recent: [row(30, { datetimeFiveMinutes: five(1), resolverDecision: 5 }), row(10, { datetimeFiveMinutes: five(1), resolverDecision: 9 }), row(20, { datetimeFiveMinutes: five(4), resolverDecision: 10 }),
            row(99, { datetimeFiveMinutes: five(40), resolverDecision: 5 })],
   recentBlocked: [row(10, { queryName: "ads.example.net" })],
@@ -130,6 +135,20 @@ check("page isn't cached by the browser", page.headers.get("Cache-Control") === 
 const app = await get("/app.js");
 check("app.js served as JavaScript", app.status === 200 && (app.headers.get("Content-Type") || "").startsWith("text/javascript") && (await app.text()) === APP);
 check("d3.js served", (await get("/d3.js")).status === 200);
+const geo = await get("/geo.js");
+check("geo.js served as JavaScript, before the page's own script", geo.status === 200 && (geo.headers.get("Content-Type") || "").startsWith("text/javascript") && (await geo.text()) === GEO
+  && html.indexOf('<script src="/geo.js"></script>') > 0 && html.indexOf('<script src="/geo.js"></script>') < html.indexOf('<script src="/app.js"></script>'));
+check("geo.js needs Access too", (await get("/geo.js", { jwt: null })).status === 403);
+const win = {};
+new Function("window", GEO)(win);
+const land = Buffer.from(win.GEO.land, "base64");
+let dots = 0;
+for (const byte of land) for (let b = byte; b; b >>= 1) dots += b & 1;
+const spots = Object.entries(win.GEO.at);
+check("geo.js: one bit per dot of the grid, and about a third of them land", land.length === Math.ceil(win.GEO.cols * win.GEO.rows / 8) && dots > 2500 && dots < 4500 && GEO.includes(dots + " land dots"), dots + " dots in " + land.length + " bytes");
+check("geo.js: every country sits inside the map", spots.length > 200 && spots.every(([cc, at]) => /^[A-Z]{2}$/.test(cc) && at.length === 2 && at.every((v) => Number.isInteger(v) && v >= 0 && v <= 1000)));
+check("geo.js: countries are where they should be", win.GEO.at.IN[0] > win.GEO.at.US[0] && win.GEO.at.AU[1] > win.GEO.at.IN[1] && win.GEO.at.IS[1] < win.GEO.at.IN[1] && win.GEO.at.JP[0] > win.GEO.at.IN[0] && win.GEO.ratio > 2 && win.GEO.ratio < 2.6, JSON.stringify([win.GEO.at.IN, win.GEO.at.US]));
+check("page has the three maps and a still tab icon", ["world-bg", "world-hero", "world"].every((id) => html.includes('<canvas') && html.includes('id="' + id + '"')) && /<link rel="icon" href="data:image\/svg\+xml,/.test(html));
 const boot = await get("/boot.js");
 const bootText = await boot.text();
 check("boot.js served: sets the saved theme before the page paints", boot.status === 200 && (boot.headers.get("Content-Type") || "").startsWith("text/javascript") && bootText.includes("dns-theme") && html.includes('<script src="/boot.js"></script>'));
@@ -194,7 +213,11 @@ const apps = Object.fromEntries(d.apps.map((x) => [x.app, x]));
 check("apps: counted once, under the most specific name", apps["Facebook"].queries === 400 && apps["Facebook"].blocked === 100 && apps["Google Drive"].queries === 150 && apps["Gmail"].queries === 60
   && apps["Facebook Messenger"].queries === 40 && !apps["Google"] && d.apps.length === 4, JSON.stringify(d.apps));
 check("apps: share of all queries, biggest first", d.apps[0].app === "Facebook" && apps["Facebook"].share_pct === 31.9, JSON.stringify(d.apps[0]));
-check("where sites are hosted: first address, unanswered left out", d.hosted_in.length === 2 && d.hosted_in[0].country === "IN" && d.hosted_in[0].share_pct === 50 && d.hosted_in[1].country === "US" && d.hosted_in[1].queries === 500, JSON.stringify(d.hosted_in));
+check("where sites are hosted: first address, unanswered left out", d.hosted_in.length === 4 && d.hosted_in[0].country === "IN" && d.hosted_in[0].share_pct === 44.6 && d.hosted_in[1].country === "US" && d.hosted_in[1].queries === 500, JSON.stringify(d.hosted_in));
+check("map routes: from the sender's country to the first address's, answered queries only", d.routes.length === 2 && d.routes[0].from === "IN" && d.routes[0].to === "IN" && d.routes[0].queries === 500 && d.routes[0].share_pct === 50
+  && d.routes[1].to === "US" && d.routes[1].queries === 500, JSON.stringify(d.routes));
+check("map: blocked queries are counted where they started, with or without an address", d.stopped.length === 2 && d.stopped[0].country === "IN" && d.stopped[0].queries === 150 && d.stopped[1].country === "GB" && d.stopped[1].queries === 20, JSON.stringify(d.stopped));
+check("map routes are asked for with both countries and the decision", /hosts:[^\n]*srcIpCountry resolvedIpCountries resolverDecision/.test(JSON.parse(gq.init.body).query));
 check("data response is private", (r.headers.get("Cache-Control") || "").startsWith("private"));
 
 calls = [];
