@@ -36,7 +36,7 @@ fail() {  # fail STEP STATUS FILE
     fi
     exit 1
 }
-ok() { [ "$1" = 200 ] && [ "$(jq -r '.success' "$2" 2>/dev/null)" = true ]; }
+ok() { case "$1" in 2??) [ "$(jq -r '.success' "$2" 2>/dev/null)" = true ];; *) false;; esac; }
 
 # d3, served by the Worker itself so the page loads nothing from other sites. Checked against a
 # pinned hash, so a changed package can't slip in.
