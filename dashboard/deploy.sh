@@ -93,17 +93,13 @@ fi
 code=$(cf POST "$API/subdomain" "$TMP/sub.json" -H "Content-Type: application/json" --data "{\"enabled\": $want, \"previews_enabled\": false}")
 ok "$code" "$TMP/sub.json" || fail "Setting the workers.dev address" "$code" "$TMP/sub.json"
 
-# Where it can be opened: its custom domains (added once in the dashboard or the API; uploads
-# leave them alone), and workers.dev when that's on
-urls=$(cf GET "$BASE/accounts/${ACCOUNT_ID}/workers/domains?service=${NAME}" "$TMP/domains.json" >/dev/null; jq -r '.result[]?.hostname | "https://" + .' "$TMP/domains.json" 2>/dev/null || true)
-if [ "$want" = true ]; then
-    cf GET "$BASE/accounts/${ACCOUNT_ID}/workers/subdomain" "$TMP/subdomain.json" >/dev/null
-    sub=$(jq -r '.result.subdomain // empty' "$TMP/subdomain.json" 2>/dev/null || true)
-    [ -n "$sub" ] && urls=$(printf '%s\n%s' "$urls" "https://$NAME.$sub.workers.dev")
-fi
-urls=$(echo "$urls" | sed '/^$/d' | paste -sd ' ' -)
-echo "Deployed $NAME: $(cat "$DIR/worker.js" "$DIR/index.html" "$DIR/app.js" | sha256sum | cut -c1-16)${urls:+ → $urls}"
-[ -n "$urls" ] || echo "::warning::$NAME has no address: add a custom domain, or set WORKERS_DEV=true (README, \"DNS dashboard\")."
+# How many ways in: its custom domains (added once in the dashboard or the API; uploads leave them
+# alone), and workers.dev when that's on. Only counts are printed, never hostnames: the Actions
+# logs of a public repository are public.
+cf GET "$BASE/accounts/${ACCOUNT_ID}/workers/domains?service=${NAME}" "$TMP/domains.json" >/dev/null
+domains=$(jq -r '[.result[]?] | length' "$TMP/domains.json" 2>/dev/null || echo 0)
+echo "Deployed $NAME: $(cat "$DIR/worker.js" "$DIR/index.html" "$DIR/app.js" | sha256sum | cut -c1-16) (custom domains: $domains, workers.dev: $([ "$want" = true ] && echo on || echo off))"
+[ "$domains" != 0 ] || [ "$want" = true ] || echo "::warning::$NAME has no address: add a custom domain, or set WORKERS_DEV=true (README, \"DNS dashboard\")."
 
 code=$(cf GET "$API/secrets" "$TMP/secrets.json")
 has_token=$(jq -r '[.result[]? | select(.name == "CF_API_TOKEN")] | length' "$TMP/secrets.json" 2>/dev/null || echo 0)

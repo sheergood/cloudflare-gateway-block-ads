@@ -117,12 +117,12 @@ It covers the last 24 hours, 7 days or 14 days. Cloudflare keeps these logs for 
    - **b. workers.dev.** In **Workers & Pages → dns-dashboard → Settings → Domains & Routes**, select **Enable Cloudflare Access** for `workers.dev`. Then select **Manage Cloudflare Access** and make sure the policy allows only your email.
 
    Either way, copy the Access application's **Application Audience (AUD) Tag**.
-4. **Tell the Worker.** Add two repository variables (Settings → Secrets and variables → Actions → **Variables**):
+4. **Tell the Worker.** Add two repository secrets (Settings → Secrets and variables → Actions → **Secrets**). They're secrets so the public Actions logs don't show them:
    - `DASHBOARD_ACCESS_TEAM`: your team domain, e.g. `myteam.cloudflareaccess.com` (Zero Trust → Settings).
    - `DASHBOARD_ACCESS_AUD`: the AUD tag from step 3.
 
    Then run the Dashboard workflow again. Open the address and sign in with the one-time PIN Access emails you.
 
-Deploys keep the custom domain, the Access settings and the token secret as they are. They change them only when the matching secret or variable is set.
+Deploys keep the custom domain, the Access settings and the token secret as they are. They change them only when the matching secret or variable is set. The deploy log prints how many addresses the dashboard has, never the hostnames.
 
 The tests (`tests/test_dashboard.mjs`) mock Cloudflare, Access and DuckDuckGo. They run on every pull request and push that changes the dashboard.
