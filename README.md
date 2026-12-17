@@ -55,7 +55,7 @@ Add them to `denylist.txt` and commit. They're blocked on top of the OISD list, 
 Actions → **Block ads update** → **Run workflow**, tick **Dry run**. The run summary lists every change it would make. Nothing in Cloudflare or the repo is changed.
 
 ### Safety checks on every run
-- The tests (`tests/test_sync.py` against a mock Cloudflare API, and `tests/test_worker.mjs` for the Worker) run on every pull request and every push to main. If they fail on a push, that sync doesn't run. Worker-triggered runs skip them, since their code already passed, and so do pushes that only change `allowlist.txt` or `denylist.txt`.
+- The tests (`tests/test_sync.py` against a mock Cloudflare API, and `tests/test_worker.mjs` for the cron Worker) run on every pull request and every push to main. If they fail on a push, that sync doesn't run. Worker-triggered runs skip them, since their code already passed, and so do pushes that only change `allowlist.txt` or `denylist.txt`.
 - If the "Block ads" policy is disabled in Cloudflare, every run warns (it's left as you set it). If its action is changed from block, the run changes it back.
 - After syncing, the script reads Cloudflare back and checks the list count, domain count and policy. A mismatch fails the run, and the next run repairs it.
 - The run stops before touching Cloudflare if the downloaded list would block a critical domain (google.com, cloudflare.com, github.com and others listed in `CRITICAL_DOMAINS` in `block_ads.py`). That usually means the source is broken or has been tampered with.
@@ -83,4 +83,37 @@ The script allows up to 140 Gateway lists (`MAX_LISTS` in `block_ads.py`) and wa
 2. If it still doesn't fit, it uploads as many domains as fit. The same subset is kept on every run, and the run summary shows a warning.
 
 ### Remove everything
-Run `block_ads_delete.sh` locally with `API_TOKEN` and `ACCOUNT_ID` set: first as a dry run, then with `--yes`.
+Run `block_ads_delete.sh` locally with `API_TOKEN` and `ACCOUNT_ID` set: first as a dry run, then with `--yes`. If you set up the DNS dashboard, delete the `dns-dashboard` Worker and its Access application in the Cloudflare dashboard too.
+
+## DNS dashboard
+A private NextDNS-style page for your Gateway DNS traffic, served by its own Worker (`dashboard/`) at `https://dns-dashboard.<your-subdomain>.workers.dev`. It shows:
+- totals, the blocked share and the change from the previous period;
+- queries and block rate over time;
+- top resolved, blocked and root domains, with site icons;
+- GAFAM share, the rules that acted, devices (Gateway DNS locations), encryption and source countries.
+
+It covers the last 24 hours, 7 days or 14 days. Cloudflare keeps these logs for 31 days, and each range is compared with the period before it.
+
+**How it works.**
+- One Cloudflare GraphQL Analytics request loads every number on the page. The answer is reused for 5 minutes, well inside Cloudflare's limit of 300 GraphQL requests per 5 minutes.
+- Nothing is stored: the numbers always come from Cloudflare's own logs.
+- Site icons come from DuckDuckGo's icon service through the Worker, so DuckDuckGo sees site names but not your address. A site without an icon shows its first letter.
+- d3 is downloaded from npm at deploy time, checked against a pinned hash and served by the Worker, so the page loads nothing from other sites.
+- It runs on the Workers free plan.
+
+**It stays private.**
+- The page shows which sites your devices look up, so the Worker serves nothing until Cloudflare Access protects it.
+- It also checks the Access login token on every request.
+- Preview URLs are turned off, so there's no way around Access.
+
+### Setup
+1. **Analytics token.** Create a token (My Profile → API Tokens → Create Token → Custom token) with **Account → Account Analytics → Read** for your account. Save it as the repository secret `DASHBOARD_ANALYTICS_TOKEN`. The deploy saves it as the Worker's `CF_API_TOKEN` secret.
+2. **First deploy.** Run **Actions → Dashboard → Run workflow**. Merging a change to `dashboard/` also deploys. This creates the `dns-dashboard` Worker, using the same `WORKER_DEPLOY_TOKEN` as the cron Worker. Until step 4 it shows only a setup notice.
+3. **Turn on Access.** In the Cloudflare dashboard, go to **Workers & Pages → dns-dashboard → Settings → Domains & Routes**. Select **Enable Cloudflare Access** for `workers.dev`, then **Manage Cloudflare Access** and make sure the policy allows only your email. On that Access application, copy its **Application Audience (AUD) Tag**.
+4. **Tell the Worker.** Add two repository variables (Settings → Secrets and variables → Actions → **Variables**):
+   - `DASHBOARD_ACCESS_TEAM`: your team domain, e.g. `myteam.cloudflareaccess.com` (Zero Trust → Settings).
+   - `DASHBOARD_ACCESS_AUD`: the AUD tag from step 3.
+
+   Then run the Dashboard workflow again. Open the URL and sign in with the one-time PIN Access emails you.
+
+The tests (`tests/test_dashboard.mjs`) mock Cloudflare, Access and DuckDuckGo. They run on every pull request and push that changes the dashboard.

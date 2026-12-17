@@ -40,6 +40,9 @@ on:
       - 'LICENSE'
       - 'oisd_small_domainswild2.txt'
       - 'sync_log.md'
+      - 'dashboard/**'                     # the dashboard has its own workflow (dashboard.yml)
+      - 'tests/test_dashboard.mjs'
+      - '.github/workflows/dashboard.yml'
 
 permissions:
   contents: read

@@ -1,0 +1,229 @@
+// Tests for dashboard/worker.js with Cloudflare, Access and DuckDuckGo mocked. Run: node tests/test_dashboard.mjs
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p) => readFileSync(join(ROOT, p), "utf8");
+const PAGE = read("dashboard/index.html");
+const APP = read("dashboard/app.js");
+
+// The Worker imports its page and scripts as text modules; Node can't, so inline them.
+let src = read("dashboard/worker.js");
+for (const [line, value] of [
+  ['import PAGE from "./index.html";', PAGE],
+  ['import APP from "./app.js.txt";', APP],
+  ['import D3 from "./d3.js.txt";', "/* d3 */"],
+]) {
+  if (!src.includes(line)) throw new Error("worker.js no longer has: " + line);
+  src = src.replace(line, () => `const ${line.split(" ")[1]} = ${JSON.stringify(value)};`);
+}
+const tmp = mkdtempSync(join(tmpdir(), "dash-"));
+writeFileSync(join(tmp, "worker.mjs"), src);
+const worker = (await import(pathToFileURL(join(tmp, "worker.mjs")))).default;
+rmSync(tmp, { recursive: true, force: true });
+
+let failures = 0, passed = 0;
+function check(name, cond, detail = "") {
+  if (cond) { passed++; console.log("ok   " + name); }
+  else { failures++; console.log("FAIL " + name + (detail ? "  -- " + detail : "")); }
+}
+
+// ------------------------------------------------------------------ Access tokens
+
+const TEAM = "team.cloudflareaccess.com", AUD = "aud-123";
+const ALG = { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
+const good = await crypto.subtle.generateKey(ALG, true, ["sign", "verify"]);
+const other = await crypto.subtle.generateKey(ALG, true, ["sign", "verify"]);
+const jwk = { ...(await crypto.subtle.exportKey("jwk", good.publicKey)), kid: "k1", alg: "RS256", use: "sig" };
+const b64 = (bytes) => Buffer.from(bytes).toString("base64url");
+async function token(claims = {}, { key = good.privateKey, kid = "k1", alg = "RS256" } = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const h = b64(JSON.stringify({ alg, kid, typ: "JWT" }));
+  const p = b64(JSON.stringify({ aud: [AUD], iss: `https://${TEAM}`, exp: now + 600, iat: now, email: "me@example.com", ...claims }));
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${h}.${p}`));
+  return `${h}.${p}.${b64(sig)}`;
+}
+
+// ------------------------------------------------------------------ mocked services
+
+const hourNow = Math.floor(Date.now() / 36e5) * 36e5;
+const hr = (back) => new Date(hourNow - back * 36e5).toISOString().replace(".000Z", "Z");
+const row = (count, dimensions) => ({ count, dimensions });
+const GQL = {
+  now: [row(1000, { resolverDecision: 5 }), row(200, { resolverDecision: 9 }), row(50, { resolverDecision: 10 })],
+  before: [row(2000, { resolverDecision: 5 }), row(100, { resolverDecision: 9 }), row(400, { resolverDecision: 10 })],
+  hourly: [row(300, { datetimeHour: hr(1), resolverDecision: 5 }), row(100, { datetimeHour: hr(1), resolverDecision: 9 }), row(50, { datetimeHour: hr(30), resolverDecision: 10 }),
+           row(7, { datetimeHour: hr(24 * 40), resolverDecision: 5 })],
+  allowed: [row(400, { queryName: "ssl.gstatic.com" }), row(300, { queryName: "graph.facebook.com" })],
+  blocked: [row(150, { queryName: "ads.example.net" }), row(50, { queryName: "googleads.g.doubleclick.net" })],
+  names: [row(400, { queryName: "ssl.gstatic.com", resolverDecision: 5 }), row(300, { queryName: "graph.facebook.com", resolverDecision: 5 }),
+          row(150, { queryName: "ads.example.net", resolverDecision: 9 }), row(50, { queryName: "googleads.g.doubleclick.net", resolverDecision: 9 }),
+          row(250, { queryName: "www.amazon.co.in", resolverDecision: 5 }), row(100, { queryName: "x.unknown.org", resolverDecision: 10 })],
+  rules: [row(200, { policyName: "Block ads", resolverDecision: 9 }), row(50, { policyName: "Whitelist", resolverDecision: 10 })],
+  locations: [row(900, { locationName: "Smartphone", dohSubdomain: "", dotSubdomain: "abc", resolverDecision: 5 }), row(150, { locationName: "Smartphone", dohSubdomain: "", dotSubdomain: "abc", resolverDecision: 9 }),
+              row(150, { locationName: "Workstation", dohSubdomain: "def", dotSubdomain: "", resolverDecision: 5 }), row(50, { locationName: "Workstation", dohSubdomain: "", dotSubdomain: "", resolverDecision: 9 })],
+  countries: [row(1250, { srcIpCountry: "IN" })],
+};
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+let calls = [], gqlAnswer = () => ({ data: { viewer: { accounts: [GQL] } }, errors: null }), iconAnswer = () => new Response(PNG, { headers: { "Content-Type": "image/png" } });
+let certFetches = 0;
+globalThis.fetch = async (url, init = {}) => {
+  url = String(url);
+  calls.push({ url, init });
+  if (url === `https://${TEAM}/cdn-cgi/access/certs`) { certFetches++; return Response.json({ keys: [jwk] }); }
+  if (url === "https://api.cloudflare.com/client/v4/graphql") { const a = gqlAnswer(init); return a instanceof Response ? a : Response.json(a); }
+  if (url.startsWith("https://icons.duckduckgo.com/ip3/")) return iconAnswer(url);
+  throw new Error("unexpected fetch " + url);
+};
+
+const ENV = { ACCESS_TEAM: TEAM, ACCESS_AUD: AUD, ACCOUNT_ID: "acc-1", CF_API_TOKEN: "analytics-token" };
+async function get(path, { env = ENV, jwt, method = "GET" } = {}) {
+  const headers = {};
+  if (jwt !== null) headers["Cf-Access-Jwt-Assertion"] = jwt ?? (await token());
+  return worker.fetch(new Request("https://dns-dashboard.example.workers.dev" + path, { method, headers }), env);
+}
+
+// ------------------------------------------------------------------ Access
+
+for (const [name, env] of [["no Access settings", { ...ENV, ACCESS_TEAM: "", ACCESS_AUD: "" }], ["no AUD", { ...ENV, ACCESS_AUD: undefined }]]) {
+  const r = await get("/api/data", { env });
+  check(`${name}: nothing is served (503)`, r.status === 503, String(r.status));
+}
+check("no Access token: 403", (await get("/", { jwt: null })).status === 403);
+check("garbage token: 403", (await get("/", { jwt: "abc.def" })).status === 403);
+check("token signed by another key: 403", (await get("/", { jwt: await token({}, { key: other.privateKey }) })).status === 403);
+check("token for another application: 403", (await get("/", { jwt: await token({ aud: ["someone-else"] }) })).status === 403);
+check("token from another team: 403", (await get("/", { jwt: await token({ iss: "https://evil.cloudflareaccess.com" }) })).status === 403);
+check("expired token: 403", (await get("/", { jwt: await token({ exp: Math.floor(Date.now() / 1000) - 3600 }) })).status === 403);
+check("unknown key id: 403", (await get("/", { jwt: await token({}, { kid: "nope" }) })).status === 403);
+check("alg none / HS256 refused: 403", (await get("/", { jwt: await token({}, { alg: "HS256" }) })).status === 403);
+const tampered = (await token()).split(".");
+tampered[1] = b64(JSON.stringify({ aud: [AUD], iss: `https://${TEAM}`, exp: 9e9, email: "attacker@example.com" }));
+check("tampered claims: 403", (await get("/", { jwt: tampered.join(".") })).status === 403);
+check("aud given as a string works", (await get("/", { jwt: await token({ aud: AUD }) })).status === 200);
+check("team given with https:// works", (await get("/", { env: { ...ENV, ACCESS_TEAM: "https://" + TEAM + "/" } })).status === 200);
+const certsBefore = certFetches;
+await get("/"); await get("/");
+check("Access keys are fetched once, not per request", certFetches === certsBefore, `${certFetches - certsBefore} more`);
+check("POST refused (405)", (await get("/", { method: "POST" })).status === 405);
+
+// ------------------------------------------------------------------ page
+
+const page = await get("/");
+const html = await page.text();
+check("page served", page.status === 200 && html.includes("<title>DNS analytics</title>"));
+check("page has a strict CSP", /script-src 'self';/.test(page.headers.get("Content-Security-Policy") || "") && /frame-ancestors 'none'/.test(page.headers.get("Content-Security-Policy")));
+check("page loads only its own scripts", html.includes('<script src="/d3.js"></script>') && html.includes('<script src="/app.js"></script>') && !/<script(?![^>]*src="\/)/.test(html));
+check("page isn't cached by the browser", page.headers.get("Cache-Control") === "no-store");
+const app = await get("/app.js");
+check("app.js served as JavaScript", app.status === 200 && (app.headers.get("Content-Type") || "").startsWith("text/javascript") && (await app.text()) === APP);
+check("d3.js served", (await get("/d3.js")).status === 200);
+check("unknown path: 404", (await get("/admin")).status === 404);
+let parses = true;
+try { new Function(APP); } catch (e) { parses = String(e); }
+check("app.js parses", parses === true, String(parses));
+const ids = [...APP.matchAll(/\$\("([a-z0-9-]+)"\)/g)].map((m) => m[1]);
+const missing = [...new Set(ids)].filter((id) => !html.includes(`id="${id}"`));
+check("every element app.js uses is in the page", missing.length === 0, missing.join(", "));
+
+// ------------------------------------------------------------------ data
+
+calls = [];
+let r = await get("/api/data?days=7");
+let d = await r.json();
+check("data: 200", r.status === 200, JSON.stringify(d).slice(0, 200));
+const gq = calls.find((c) => c.url.endsWith("/graphql"));
+check("one GraphQL request per load", calls.filter((c) => c.url.endsWith("/graphql")).length === 1);
+check("GraphQL uses the analytics token", gq && gq.init.headers.Authorization === "Bearer analytics-token");
+const vars = gq && JSON.parse(gq.init.body).variables;
+check("GraphQL reads this account", vars && vars.a === "acc-1");
+check("window is 7 days, compared with the 7 before", vars && Math.round((Date.parse(vars.e) - Date.parse(vars.s)) / 864e5) === 7 && Math.round((Date.parse(vars.s) - Date.parse(vars.ps)) / 864e5) === 7);
+check("summary totals", d.summary && d.summary.queries === 1250 && d.summary.blocked === 200 && d.summary.allowed === 1050 && d.summary.allowed_by_rule === 50, JSON.stringify(d.summary));
+check("blocked share and change", d.summary.blocked_pct === 16 && d.summary.prev_blocked_pct === 4 && d.summary.queries_change_pct === -50, JSON.stringify(d.summary));
+check("timeline in 3-hour steps for 7 days", d.step_hours === 3 && d.timeline.length >= 56 && d.timeline.length <= 58, `${d.step_hours} ${d.timeline.length}`);
+check("timeline counts land in their periods", d.timeline.reduce((n, t) => n + t.allowed + t.blocked, 0) === 450, "rows outside the window must be dropped");
+const busy = d.timeline.find((t) => t.blocked === 100);
+check("timeline block rate per period", busy && busy.blocked_pct === 25, JSON.stringify(busy));
+check("empty periods have no block rate", d.timeline.some((t) => t.allowed + t.blocked === 0 && t.blocked_pct === null));
+check("top lists", d.top_allowed[0].domain === "ssl.gstatic.com" && d.top_blocked[0].queries === 150);
+const roots = Object.fromEntries(d.root_domains.map((x) => [x.root, x]));
+check("root domains group subdomains", roots["gstatic.com"] && roots["doubleclick.net"].blocked === 50 && roots["amazon.co.in"] && roots["unknown.org"], Object.keys(roots).join(" "));
+const gafam = Object.fromEntries(d.gafam.map((x) => [x.company, x.queries]));
+check("GAFAM by owner", gafam.Google === 450 && gafam.Meta === 300 && gafam.Others === 500 && gafam.Amazon === 0, JSON.stringify(gafam));
+check("amazon.co.in is not Amazon's list (fixed list)", gafam.Amazon === 0);
+check("rules", d.reasons.length === 2 && d.reasons[0].action === "Blocked" && d.reasons[1].action === "Allowed");
+const ws = d.devices.find((x) => x.device === "Workstation");
+check("devices with protocols and block rate", ws && ws.protocol === "DNS-over-HTTPS, Plain DNS" && ws.blocked_pct === 25 && d.devices[0].device === "Smartphone", JSON.stringify(d.devices));
+check("encryption share", d.encrypted_pct === 96 && d.protocols.find((p) => p.protocol === "Plain DNS").queries === 50, String(d.encrypted_pct));
+check("countries", d.countries[0].country === "IN" && d.countries[0].share_pct === 100);
+check("data response is private", (r.headers.get("Cache-Control") || "").startsWith("private"));
+
+calls = [];
+await get("/api/data?days=7");
+check("a second load within 5 minutes reuses the answer", calls.filter((c) => c.url.endsWith("/graphql")).length === 0);
+r = await get("/api/data?days=1");
+d = await r.json();
+check("24 hours: hourly steps", d.step_hours === 1 && d.timeline.length >= 24 && d.timeline.length <= 26, `${d.timeline.length}`);
+r = await get("/api/data?days=14");
+check("14 days: 6-hour steps", (await r.json()).step_hours === 6);
+for (const bad of ["3", "30", "abc", "7;drop", "-7"]) check(`days=${bad} refused (400)`, (await get("/api/data?days=" + encodeURIComponent(bad))).status === 400);
+check("no days means 7", (await (await get("/api/data")).json()).days === 7);
+
+const fresh = async (env, answer) => {
+  // A fresh copy of the Worker has an empty cache
+  const t = mkdtempSync(join(tmpdir(), "dash-"));
+  writeFileSync(join(t, "w.mjs"), src);
+  const w = (await import(pathToFileURL(join(t, "w.mjs")))).default;
+  rmSync(t, { recursive: true, force: true });
+  const keep = gqlAnswer;
+  gqlAnswer = answer || keep;
+  try {
+    const res = await w.fetch(new Request("https://x.workers.dev/api/data?days=7", { headers: { "Cf-Access-Jwt-Assertion": await token() } }), env);
+    return { status: res.status, body: await res.json() };
+  } finally { gqlAnswer = keep; }
+};
+let f = await fresh({ ...ENV, CF_API_TOKEN: undefined });
+check("no analytics token: 503 with a hint", f.status === 503 && /CF_API_TOKEN/.test(f.body.error));
+f = await fresh(ENV, () => ({ data: null, errors: [{ message: "not authorized for that account" }] }));
+check("GraphQL error: 502 with Cloudflare's words", f.status === 502 && /not authorized for that account/.test(f.body.error), JSON.stringify(f.body));
+f = await fresh(ENV, () => new Response("bad gateway", { status: 502 }));
+check("GraphQL HTTP failure: 502", f.status === 502 && /HTTP 502/.test(f.body.error), JSON.stringify(f.body));
+f = await fresh(ENV, () => ({ data: { viewer: { accounts: [] } } }));
+check("no such account: 502", f.status === 502 && /ACCOUNT_ID/.test(f.body.error));
+
+// ------------------------------------------------------------------ icons
+
+calls = [];
+r = await get("/icon/facebook.com");
+check("icon fetched from DuckDuckGo", r.status === 200 && calls.some((c) => c.url === "https://icons.duckduckgo.com/ip3/facebook.com.ico"));
+check("icon is an image, cached a week, sandboxed", r.headers.get("Content-Type") === "image/png" && /max-age=604800/.test(r.headers.get("Cache-Control")) && /sandbox/.test(r.headers.get("Content-Security-Policy") || ""));
+check("icon bytes passed through", Buffer.from(await r.arrayBuffer()).equals(Buffer.from(PNG)));
+calls = [];
+await get("/icon/facebook.com");
+check("icon kept in memory", calls.filter((c) => c.url.includes("duckduckgo")).length === 0);
+check("upper case is the same site", (await get("/icon/FACEBOOK.COM")).status === 200 && calls.filter((c) => c.url.includes("duckduckgo")).length === 0);
+for (const bad of ["a", "localhost", "foo/bar.com", "%2e%2e%2fetc", "a..b.com", "-x.com", "x.com:8080", "169.254.169.254", "x.c", "x" + ".a".repeat(130) + ".com"]) {
+  check(`icon name ${JSON.stringify(bad).slice(0, 30)} refused`, (await get("/icon/" + bad)).status === 400);
+}
+iconAnswer = () => new Response("<svg onload=alert(1)></svg>", { headers: { "Content-Type": "image/svg+xml" } });
+check("SVG icon refused", (await get("/icon/svg.example")).status === 404);
+iconAnswer = () => new Response("<html>", { headers: { "Content-Type": "text/html" } });
+check("non-image answer refused", (await get("/icon/html.example")).status === 404);
+iconAnswer = () => new Response(new Uint8Array(70000), { headers: { "Content-Type": "image/png" } });
+check("oversized icon refused", (await get("/icon/big.example")).status === 404);
+iconAnswer = () => new Response("", { status: 404 });
+r = await get("/icon/none.example");
+check("site without an icon: 404, remembered a day", r.status === 404 && /max-age=86400/.test(r.headers.get("Cache-Control")));
+let n = 0;
+iconAnswer = () => { n++; return new Response("", { status: 503 }); };
+check("DuckDuckGo down: 502", (await get("/icon/down.example")).status === 502);
+iconAnswer = () => { n++; return new Response(PNG, { headers: { "Content-Type": "image/png" } }); };
+check("…and not remembered: tried again next time", (await get("/icon/down.example")).status === 200 && n === 2);
+iconAnswer = () => { throw new Error("network"); };
+check("network error: 502", (await get("/icon/neterr.example")).status === 502);
+check("icons need Access too", (await get("/icon/facebook.com", { jwt: null })).status === 403);
+
+console.log(`\n${passed} passed, ${failures} failed`);
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,63 @@
+name: Dashboard
+
+# Tests the DNS dashboard Worker (dashboard/) and deploys it as dns-dashboard when it changes on main.
+# Run it by hand (Actions → Dashboard → Run workflow) after changing its secrets or variables:
+#   DASHBOARD_ANALYTICS_TOKEN  secret: token with Account → Account Analytics → Read
+#   DASHBOARD_ACCESS_TEAM      variable: Access team domain, e.g. myteam.cloudflareaccess.com
+#   DASHBOARD_ACCESS_AUD       variable: the Access application's AUD tag
+# See the README, "DNS dashboard".
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'dashboard/**'
+      - 'tests/test_dashboard.mjs'
+      - '.github/workflows/dashboard.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'dashboard/**'
+      - 'tests/test_dashboard.mjs'
+      - '.github/workflows/dashboard.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test the dashboard Worker (mock Cloudflare)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run tests
+        run: node tests/test_dashboard.mjs
+
+  deploy:
+    name: Deploy the dashboard to Cloudflare
+    needs: test
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Deploy dns-dashboard
+        env:
+          # A token with Account → Workers Scripts → Edit: WORKER_DEPLOY_TOKEN if set, else API_TOKEN
+          CF_TOKEN: ${{ secrets.WORKER_DEPLOY_TOKEN || secrets.API_TOKEN }}
+          ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
+          ANALYTICS_TOKEN: ${{ secrets.DASHBOARD_ANALYTICS_TOKEN }}
+          ACCESS_TEAM: ${{ vars.DASHBOARD_ACCESS_TEAM }}
+          ACCESS_AUD: ${{ vars.DASHBOARD_ACCESS_AUD }}
+        run: bash dashboard/deploy.sh
