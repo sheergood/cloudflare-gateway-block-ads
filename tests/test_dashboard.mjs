@@ -50,6 +50,8 @@ async function token(claims = {}, { key = good.privateKey, kid = "k1", alg = "RS
 
 const hourNow = Math.floor(Date.now() / 36e5) * 36e5;
 const hr = (back) => new Date(hourNow - back * 36e5).toISOString().replace(".000Z", "Z");
+const fiveNow = Math.floor(Date.now() / 3e5) * 3e5;
+const five = (back) => new Date(fiveNow - back * 3e5).toISOString().replace(".000Z", "Z");
 const row = (count, dimensions) => ({ count, dimensions });
 const GQL = {
   now: [row(1000, { resolverDecision: 5 }), row(200, { resolverDecision: 9 }), row(50, { resolverDecision: 10 })],
@@ -65,6 +67,14 @@ const GQL = {
   locations: [row(900, { locationName: "Smartphone", dohSubdomain: "", dotSubdomain: "abc", resolverDecision: 5 }), row(150, { locationName: "Smartphone", dohSubdomain: "", dotSubdomain: "abc", resolverDecision: 9 }),
               row(150, { locationName: "Workstation", dohSubdomain: "def", dotSubdomain: "", resolverDecision: 5 }), row(50, { locationName: "Workstation", dohSubdomain: "", dotSubdomain: "", resolverDecision: 9 })],
   countries: [row(1250, { srcIpCountry: "IN" })],
+  apps: [row(600, { matchedApplicationName: "", resolverDecision: 5 }), row(300, { matchedApplicationName: '["Facebook"]', resolverDecision: 5 }),
+         row(100, { matchedApplicationName: '["Facebook"]', resolverDecision: 9 }), row(150, { matchedApplicationName: '["Google Drive","Google"]', resolverDecision: 5 }),
+         row(60, { matchedApplicationName: '["Gmail","Google"]', resolverDecision: 5 }), row(40, { matchedApplicationName: '["Facebook","Facebook Messenger"]', resolverDecision: 5 }),
+         row(5, { matchedApplicationName: "not json", resolverDecision: 5 })],
+  hosts: [row(500, { resolvedIpCountries: ["IN"] }), row(300, { resolvedIpCountries: ["US", "US", "IE"] }), row(200, { resolvedIpCountries: ["US"] }), row(250, { resolvedIpCountries: [] })],
+  recent: [row(30, { datetimeFiveMinutes: five(1), resolverDecision: 5 }), row(10, { datetimeFiveMinutes: five(1), resolverDecision: 9 }), row(20, { datetimeFiveMinutes: five(4), resolverDecision: 10 }),
+           row(99, { datetimeFiveMinutes: five(40), resolverDecision: 5 })],
+  recentBlocked: [row(10, { queryName: "ads.example.net" })],
 };
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
 let calls = [], gqlAnswer = () => ({ data: { viewer: { accounts: [GQL] } }, errors: null }), iconAnswer = () => new Response(PNG, { headers: { "Content-Type": "image/png" } });
@@ -120,6 +130,16 @@ check("page isn't cached by the browser", page.headers.get("Cache-Control") === 
 const app = await get("/app.js");
 check("app.js served as JavaScript", app.status === 200 && (app.headers.get("Content-Type") || "").startsWith("text/javascript") && (await app.text()) === APP);
 check("d3.js served", (await get("/d3.js")).status === 200);
+const boot = await get("/boot.js");
+const bootText = await boot.text();
+check("boot.js served: sets the saved theme before the page paints", boot.status === 200 && (boot.headers.get("Content-Type") || "").startsWith("text/javascript") && bootText.includes("dns-theme") && html.includes('<script src="/boot.js"></script>'));
+let bootParses = true;
+try { new Function(bootText); } catch (e) { bootParses = String(e); }
+check("boot.js parses", bootParses === true, String(bootParses));
+const themed = {};
+new Function("document", "localStorage", bootText)({ documentElement: { dataset: themed } }, { getItem: (k) => ({ "dns-theme": "dark", "dns-aurora": "<script>" })[k] });
+check("boot.js takes only known values", themed.theme === "dark" && themed.aurora === undefined, JSON.stringify(themed));
+check("boot.js needs Access too", (await get("/boot.js", { jwt: null })).status === 403);
 check("unknown path: 404", (await get("/admin")).status === 404);
 let parses = true;
 try { new Function(APP); } catch (e) { parses = String(e); }
@@ -158,6 +178,23 @@ const ws = d.devices.find((x) => x.device === "Workstation");
 check("devices with protocols and block rate", ws && ws.protocol === "DNS-over-HTTPS, Plain DNS" && ws.blocked_pct === 25 && d.devices[0].device === "Smartphone", JSON.stringify(d.devices));
 check("encryption share", d.encrypted_pct === 96 && d.protocols.find((p) => p.protocol === "Plain DNS").queries === 50, String(d.encrypted_pct));
 check("countries", d.countries[0].country === "IN" && d.countries[0].share_pct === 100);
+check("7 days has an earlier period to compare with", d.compared === true && /before:/.test(JSON.parse(gq.init.body).query));
+check("every hour of the range, for the time-of-day views", d.hourly.length >= 168 && d.hourly.length <= 170 && d.hourly.every((h) => h.length === 3) && d.hourly.reduce((n, h) => n + h[1] + h[2], 0) === 450
+  && d.hourly.find((h) => h[2] === 100)[1] === 300, `${d.hourly.length}`);
+check("unique names and sites", d.unique.names === 6 && d.unique.sites === 6 && d.unique.at_least === false, JSON.stringify(d.unique));
+check("last hour in 5-minute steps", d.recent.minutes === 60 && d.recent.buckets.length >= 12 && d.recent.buckets.length <= 14
+  && d.recent.buckets.reduce((n, b) => n + b.allowed, 0) === 50 && d.recent.buckets.reduce((n, b) => n + b.blocked, 0) === 10, JSON.stringify(d.recent.buckets.length));
+check("names blocked in the last hour", d.recent.blocked.length === 1 && d.recent.blocked[0].domain === "ads.example.net");
+const cats = Object.fromEntries(d.categories.map((x) => [x.category, x]));
+check("categories from the built-in list", cats["Developer & cloud"].queries === 400 && cats["Social"].queries === 300 && cats["Ads & tracking"].queries === 50 && cats["Ads & tracking"].blocked === 50
+  && cats["Other"].queries === 500 && cats["Other"].blocked === 150, JSON.stringify(d.categories));
+check("categories: biggest first, Other last, empty ones left out", d.categories[0].category === "Developer & cloud" && d.categories.at(-1).category === "Other" && !cats["Gaming"]);
+check("categories name their top sites", cats["Other"].sites.join() === "amazon.co.in,example.net,unknown.org" && cats["Social"].share_pct === 24, JSON.stringify(cats["Other"]));
+const apps = Object.fromEntries(d.apps.map((x) => [x.app, x]));
+check("apps: counted once, under the most specific name", apps["Facebook"].queries === 400 && apps["Facebook"].blocked === 100 && apps["Google Drive"].queries === 150 && apps["Gmail"].queries === 60
+  && apps["Facebook Messenger"].queries === 40 && !apps["Google"] && d.apps.length === 4, JSON.stringify(d.apps));
+check("apps: share of all queries, biggest first", d.apps[0].app === "Facebook" && apps["Facebook"].share_pct === 31.9, JSON.stringify(d.apps[0]));
+check("where sites are hosted: first address, unanswered left out", d.hosted_in.length === 2 && d.hosted_in[0].country === "IN" && d.hosted_in[0].share_pct === 50 && d.hosted_in[1].country === "US" && d.hosted_in[1].queries === 500, JSON.stringify(d.hosted_in));
 check("data response is private", (r.headers.get("Cache-Control") || "").startsWith("private"));
 
 calls = [];
@@ -168,7 +205,13 @@ d = await r.json();
 check("24 hours: hourly steps", d.step_hours === 1 && d.timeline.length >= 24 && d.timeline.length <= 26, `${d.timeline.length}`);
 r = await get("/api/data?days=14");
 check("14 days: 6-hour steps", (await r.json()).step_hours === 6);
-for (const bad of ["3", "30", "abc", "7;drop", "-7"]) check(`days=${bad} refused (400)`, (await get("/api/data?days=" + encodeURIComponent(bad))).status === 400);
+calls = [];
+r = await get("/api/data?days=30");
+d = await r.json();
+const q30 = JSON.parse(calls.find((c) => c.url.endsWith("/graphql")).init.body);
+check("30 days: 12-hour steps, every hour listed", r.status === 200 && d.step_hours === 12 && d.hourly.length >= 720 && d.hourly.length <= 722, `${d.step_hours} ${d.hourly && d.hourly.length}`);
+check("30 days: nothing earlier is asked for (logs last 31 days)", d.compared === false && !/before:/.test(q30.query) && Math.round((Date.parse(q30.variables.e) - Date.parse(q30.variables.s)) / 864e5) === 30);
+for (const bad of ["3", "31", "60", "abc", "7;drop", "-7"]) check(`days=${bad} refused (400)`, (await get("/api/data?days=" + encodeURIComponent(bad))).status === 400);
 check("no days means 7", (await (await get("/api/data")).json()).days === 7);
 
 const fresh = async (env, answer) => {
