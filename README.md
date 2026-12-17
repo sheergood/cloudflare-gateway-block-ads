@@ -93,7 +93,7 @@ A private NextDNS-style page for your Gateway DNS traffic, served by its own Wor
 - top resolved and blocked domains and top sites, with site icons;
 - what the lookups were for: categories (social, video, ads and tracking, and so on, from a built-in list of well-known sites), the apps Cloudflare recognised, and the share going to Google, Apple, Meta, Amazon and Microsoft;
 - the rules that acted, devices (Gateway DNS locations), encryption, source countries and the countries your sites are hosted in;
-- a moving world map of where your lookups lead: a line from the country each query came from to the country of the first address in its answer, with blocked queries shown where they started. The same map runs faintly behind the page.
+- a moving world map behind the headline number: a line from the country each query came from to the country of the first address in its answer, with blocked queries held at a ring around the country they started in. Point at a country for its numbers.
 
 It covers the last 24 hours, 7, 14 or 30 days. Cloudflare keeps these logs for 31 days, so ranges up to 14 days are compared with the period before them and 30 days is not.
 
