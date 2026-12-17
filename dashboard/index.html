@@ -55,6 +55,12 @@
   --blob: 0.5;
 }
 
+/* Country flags for systems with none of their own (Windows shows two letters instead). The
+   script adds .flags when it finds that; only then is the font used, and so only then loaded. */
+@font-face { font-family: "Country Flags"; src: url("/flags.woff2") format("woff2"); font-display: swap;
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F; }
+:root.flags { --sans: "Country Flags", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scroll-padding-top: 96px; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--sans); min-height: 100vh; overflow-x: hidden; }
@@ -620,6 +626,7 @@ table.fixed.wide th.barcell { width: 16%; }
       <li>Sites are grouped by their last two labels, or three for endings such as co.in. Categories and big tech shares use fixed lists of well-known domains, so lesser-known ones count as Other.</li>
       <li>Times of day use your browser's time zone. Cloudflare counts by whole hours in UTC, so in a half-hour zone each hour is shifted by 30 minutes.</li>
       <li>The map and the hosting table go by the country an address is registered in. Sites on worldwide networks often show as the United States even when a server near you answers.</li>
+      <li>Where the system has no country flags of its own, as on Windows, they come from the Twemoji flag font (© Twitter and contributors, CC BY 4.0), served by this dashboard.</li>
       <li>Site icons come from DuckDuckGo's icon service through this dashboard, so DuckDuckGo sees site names but not your address. A site without one shows its first letter.</li>
     </ul>
   </details>

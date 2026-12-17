@@ -21,6 +21,10 @@ for (const [line, value] of [
   if (!src.includes(line)) throw new Error("worker.js no longer has: " + line);
   src = src.replace(line, () => `const ${line.split(" ")[1]} = ${JSON.stringify(value)};`);
 }
+// The flag font is a binary module (an ArrayBuffer in the Worker); four bytes stand in for it here.
+const FONT_LINE = 'import FLAGS from "./flags.woff2";';
+if (!src.includes(FONT_LINE)) throw new Error("worker.js no longer has: " + FONT_LINE);
+src = src.replace(FONT_LINE, "const FLAGS = new Uint8Array([119, 79, 70, 50]).buffer;");
 const tmp = mkdtempSync(join(tmpdir(), "dash-"));
 writeFileSync(join(tmp, "worker.mjs"), src);
 const worker = (await import(pathToFileURL(join(tmp, "worker.mjs")))).default;
@@ -138,6 +142,11 @@ check("d3.js served", (await get("/d3.js")).status === 200);
 const geo = await get("/geo.js");
 check("geo.js served as JavaScript, before the page's own script", geo.status === 200 && (geo.headers.get("Content-Type") || "").startsWith("text/javascript") && (await geo.text()) === GEO
   && html.indexOf('<script src="/geo.js"></script>') > 0 && html.indexOf('<script src="/geo.js"></script>') < html.indexOf('<script src="/app.js"></script>'));
+const font = await get("/flags.woff2");
+check("flag font served as a font, cached privately", font.status === 200 && font.headers.get("Content-Type") === "font/woff2" && (font.headers.get("Cache-Control") || "").startsWith("private")
+  && Buffer.from(await font.arrayBuffer()).toString() === "wOF2");
+check("flag font needs Access too", (await get("/flags.woff2", { jwt: null })).status === 403);
+check("page may load fonts only from itself, and names the flag font", /font-src 'self';/.test(page.headers.get("Content-Security-Policy")) && html.includes('url("/flags.woff2")') && html.includes(":root.flags"));
 check("geo.js needs Access too", (await get("/geo.js", { jwt: null })).status === 403);
 const win = {};
 new Function("window", GEO)(win);

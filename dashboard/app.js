@@ -471,6 +471,17 @@
   const rootOf = (n) => { const s = String(n).toLowerCase().replace(/\.$/, ""); return s.split(".").slice(twoPart.test(s) ? -3 : -2).join("."); };
   let regions = null;
   try { regions = new Intl.DisplayNames(["en"], { type: "region" }); } catch (e) { regions = null; }
+  // Windows has no flag pictures, so its browsers show the two letters instead. A flag drawn in
+  // black and again in white comes out the same only where the system paints its own colours;
+  // anywhere else the page switches to the flag font it serves (see .flags in the page).
+  try {
+    const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const drawn = (ink) => { probe.clearRect(0, 0, 24, 24); probe.fillStyle = ink; probe.textBaseline = "top"; probe.font = "16px sans-serif"; probe.fillText("\u{1F1EE}\u{1F1F3}", 0, 2); return probe.getImageData(0, 0, 24, 24).data; };
+    const black = drawn("#000"), white = drawn("#fff");
+    let painted = false, same = true;
+    for (let i = 0; i < black.length; i += 4) { if (black[i + 3]) painted = true; if (black[i] !== white[i] || black[i + 1] !== white[i + 1] || black[i + 2] !== white[i + 2]) same = false; }
+    if (!painted || !same) root.classList.add("flags");
+  } catch (e) { /* no canvas: leave the system's own rendering */ }
   const flag = (cc) => (/^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) : "");
   const country = (cc) => { let n = null; try { n = regions && /^[A-Z]{2}$/.test(cc) ? regions.of(cc) : null; } catch (e) { n = null; } return (flag(cc) + " " + (n || cc)).trim(); };
   // Each company keeps its colour whatever its rank; Others is grey.

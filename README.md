@@ -102,6 +102,7 @@ The page follows your system's light or dark setting; the buttons in its top bar
 **How it works.**
 - One Cloudflare GraphQL Analytics request loads every number on the page. The answer is reused for 5 minutes, well inside Cloudflare's limit of 300 GraphQL requests per 5 minutes.
 - Nothing is stored: the numbers always come from Cloudflare's own logs.
+- Country flags use the system's own emoji. Where there are none, as on Windows, the page uses the Twemoji flag font (© Twitter and contributors, CC BY 4.0), downloaded from npm at deploy time, checked against a pinned hash and served by the Worker.
 - Site icons come from DuckDuckGo's icon service through the Worker, so DuckDuckGo sees site names but not your address. A site without an icon shows its first letter.
 - The map is drawn from `dashboard/geo.js`, a 6 KB file of land dots and country positions made from Natural Earth data by `dashboard/make-geo.mjs`. It is country-level: the logs name countries, not cities, and an address's country is where it is registered, so sites on worldwide networks often show as the United States.
 - The icon in the browser tab is drawn by the page: its orange arc is the share of queries blocked.

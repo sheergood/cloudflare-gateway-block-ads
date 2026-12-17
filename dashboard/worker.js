@@ -5,6 +5,7 @@
 //   /app.js       its script;  /d3.js  the d3 library (downloaded and checked by deploy.sh)
 //   /boot.js      applies the saved theme before the page paints
 //   /geo.js       the world map's dots and where each country sits (made by make-geo.mjs)
+//   /flags.woff2  a font of country flags, for systems that have none (downloaded and checked by deploy.sh)
 //   /api/data     ?days=1|7|14|30: every number on the page, from one GraphQL Analytics query
 //   /icon/<site>  a site's favicon, fetched from DuckDuckGo's icon service by this Worker
 //
@@ -22,6 +23,7 @@ import PAGE from "./index.html";
 import APP from "./app.js.txt";
 import D3 from "./d3.js.txt";
 import GEO from "./geo.js.txt";
+import FLAGS from "./flags.woff2";
 
 const GRAPHQL = "https://api.cloudflare.com/client/v4/graphql";
 const ICONS = "https://icons.duckduckgo.com/ip3/";
@@ -43,7 +45,7 @@ const SECURITY = {
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
 };
-const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function reply(body, status, type, extra = {}) {
   return new Response(body, { status, headers: { "Content-Type": type, ...SECURITY, ...extra } });
@@ -66,6 +68,7 @@ export default {
     if (url.pathname === "/app.js") return reply(APP, 200, "text/javascript; charset=utf-8", { "Cache-Control": "no-cache" });
     if (url.pathname === "/boot.js") return reply(BOOT, 200, "text/javascript; charset=utf-8", { "Cache-Control": "no-cache" });
     if (url.pathname === "/geo.js") return reply(GEO, 200, "text/javascript; charset=utf-8", { "Cache-Control": "no-cache" });
+    if (url.pathname === "/flags.woff2") return reply(FLAGS, 200, "font/woff2", { "Cache-Control": "private, max-age=604800" });
     if (url.pathname === "/d3.js") return reply(D3, 200, "text/javascript; charset=utf-8", { "Cache-Control": "private, max-age=86400" });
     if (url.pathname === "/api/data") return apiData(url, env);
     if (url.pathname.startsWith("/icon/")) return icon(url.pathname.slice(6));
