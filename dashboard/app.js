@@ -260,11 +260,24 @@
     const yMax = Math.max(d3.max(data, (d) => d3.max(shown, (s) => d[s.key] ?? 0)) || 0, cfg.ref ? cfg.ref.value : 0) || 1;
     const top = axes ? 12 : 6, bottom = axes ? 28 : 2;
     const y = d3.scaleLinear().domain([0, yMax]).nice().range([H - bottom, top]);
-    let left = 0, right = 0;
+    let left = 0, right = 0, ya = null;
     if (axes) {
-      const ya = svg.append("g").call(d3.axisLeft(y).ticks(4).tickFormat(cfg.yFormat || (y.domain()[1] >= 10000 ? d3.format("~s") : fmt)).tickSize(0));
+      ya = svg.append("g").call(d3.axisLeft(y).ticks(4).tickFormat(cfg.yFormat || (y.domain()[1] >= 10000 ? d3.format("~s") : fmt)).tickSize(0));
       let w = 0; ya.selectAll("text").each(function () { w = Math.max(w, this.getComputedTextLength()); });
       left = Math.ceil(w) + 14; right = 18;
+    }
+    // The reference value sits in a tag in the right margin, past the end of its line, so no
+    // line or dot can run through it. The full label is used when there is room for it.
+    let ref = null;
+    if (cfg.ref && cfg.ref.value != null) {
+      ref = svg.append("g").attr("class", "ref");
+      const t = ref.append("text").text(cfg.ref.label);
+      let tw = t.node().getComputedTextLength();
+      if (tw + 22 > W * 0.16 && cfg.ref.short) { t.text(cfg.ref.short); tw = t.node().getComputedTextLength(); }
+      ref.tw = Math.ceil(tw);
+      right = Math.max(right, ref.tw + 22);
+    }
+    if (axes) {
       ya.attr("transform", `translate(${left - 8},0)`);
       svg.insert("g", ":first-child").attr("class", "grid").selectAll("line").data(y.ticks(4)).join("line")
         .attr("x1", left).attr("x2", W - right).attr("y1", (v) => y(v)).attr("y2", (v) => y(v));
@@ -288,11 +301,12 @@
       washes.append("path").datum(data).attr("class", "area").style("fill", `url(#${id}g${i})`)
         .attr("d", d3.area().defined((d) => d[s.key] != null).curve(d3.curveMonotoneX).x((d) => x(d.t)).y0(y(0)).y1((d) => y(d[s.key])));
     });
-    if (cfg.ref && cfg.ref.value != null) {
-      const r = svg.append("g").attr("class", "ref");
-      r.append("line").attr("x1", left).attr("x2", W - right).attr("y1", y(cfg.ref.value)).attr("y2", y(cfg.ref.value));
-      const t = r.append("text").attr("y", y(cfg.ref.value) - 6).text(cfg.ref.label);
-      t.attr("x", W - right - t.node().getComputedTextLength());
+    if (ref) {
+      const ry = y(cfg.ref.value), ty = Math.max(top + 10, Math.min(H - bottom - 10, ry)), tx = W - right + 6;
+      ref.raise();
+      ref.insert("line", "text").attr("x1", left).attr("x2", W - right).attr("y1", ry).attr("y2", ry);
+      ref.insert("rect", "text").attr("x", tx).attr("y", ty - 10).attr("width", ref.tw + 14).attr("height", 20).attr("rx", 10);
+      ref.select("text").attr("x", tx + 7).attr("y", ty).attr("dy", "0.35em");
     }
     const lines = svg.append("g");
     shown.forEach((s) => {
@@ -354,7 +368,7 @@
     lineChart($("rate"), {
       data: points(), height: 200, label: "Share of queries blocked over time", yFormat: (v) => v + "%", fill: 0.16, noToggle: true, gaps: "No queries",
       series: [{ key: "blocked_pct", label: "Blocked", color: BLOCKED, show: pct }],
-      ref: avg == null ? null : { value: avg, label: "Average " + pct(avg) },
+      ref: avg == null ? null : { value: avg, label: "Avg " + pct(avg), short: pct(avg) },
       animate: first && firstPlay("rate"),
     });
     [["spark-blocked", "blocked", "Blocked", BLOCKED], ["spark-total", "total", "Queries", ALLOWED]].forEach(([id, key, label, color]) => lineChart($(id), {
