@@ -4,6 +4,7 @@ One row per sync run, newest first (the last 500). Written by `block_ads.py`. Th
 
 | Time (UTC) | Run | Trigger | Result | Domains | vs last sync | Cloudflare changes | Comparison | Repairs and notes |
 |---|---|---|---|---|---|---|---|---|
+| 2026-12-21 11:24 | [50789828473](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/50789828473) | Worker (6-hour heartbeat) | ✅ no changes | 69,121 | +0 / −0 | none | part 2/6: 12 lists, all match | – |
 | 2026-12-21 05:24 | [50734870025](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/50734870025) | Worker (OISD changed) | ✅ synced, verified | 69,121 | +94 / −0 | incremental: 15 lists patched, 0 created, 0 deleted; +94 / −0 entries | all 70 lists (OISD changes to place) | – |
 | 2026-12-21 01:24 | [50707173142](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/50707173142) | Worker (OISD changed) | ✅ synced, verified | 69,027 | +165 / −20 | incremental: 14 lists patched, 0 created, 0 deleted; +165 / −20 entries | all 70 lists (OISD changes to place) | – |
 | 2026-12-20 23:35 | [50694338868](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/50694338868) | Worker (OISD changed) | ❌ failed: GET https://small.oisd.nl/domainswild2 failed after 6 attempts (URLError: <urlopen error [Errno 101] Network is unreachable>) | – | – | – | – | – |
