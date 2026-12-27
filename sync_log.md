@@ -4,6 +4,7 @@ One row per sync run, newest first (the last 500). Written by `block_ads.py`. Th
 
 | Time (UTC) | Run | Trigger | Result | Domains | vs last sync | Cloudflare changes | Comparison | Repairs and notes |
 |---|---|---|---|---|---|---|---|---|
+| 2026-12-27 00:24 | [52031044119](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/52031044119) | Worker (OISD changed) | ✅ synced, verified | 70,097 | +129 / −1 | incremental: 8 lists patched, 0 created, 0 deleted; +129 / −1 entries | all 71 lists (OISD changes to place) | – |
 | 2026-12-26 23:23 | [52024432043](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/52024432043) | Worker (6-hour heartbeat) | ✅ no changes | 69,969 | +0 / −0 | none | part 6/6: 12 lists, all match | – |
 | 2026-12-26 17:24 | [51982072277](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/51982072277) | Worker (OISD changed) | ✅ synced, verified | 69,969 | +4 / −11 | incremental: 6 lists patched, 0 created, 0 deleted; +4 / −11 entries | all 71 lists (OISD changes to place) | – |
 | 2026-12-26 14:24 | [51960696349](https://github.com/sheergood/cloudflare-gateway-block-ads/actions/runs/51960696349) | Worker (OISD changed) | ✅ synced, verified | 69,976 | +0 / −29 | incremental: 2 lists patched, 0 created, 0 deleted; +0 / −29 entries | all 71 lists (OISD changes to place) | – |
