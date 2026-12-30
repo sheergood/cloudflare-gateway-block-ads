@@ -56370,7 +56370,6 @@ stats.uptopiq.com
 stats.urlaubmitkind.at
 stats.us-light-edge.com
 stats.uscreen.io
-stats.validadordepagos.com
 stats.varrando.com
 stats.vegevu.fr
 stats.vehicore.fr
@@ -63062,6 +63061,7 @@ valetturbulentwonderfully.com
 valexnikitdlg.site
 valianttossczar.com
 valid-bottom.com
+validadordepagos.com
 validate.appsflyer.com
 validclick.com
 validcounter.com
